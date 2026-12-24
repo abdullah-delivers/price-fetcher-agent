@@ -50,9 +50,11 @@ in your local `.env` and are never shown.
   median bars per bucket and the **community cheapest** price.
 - **View details** — opens a separate window with full verdicts,
   offers with links, price distribution and history chart.
-- **Ask Agent** — e.g. *"what the price of the 2600 x amd"* or
-  *"tell me about RX 6800xt"*. Simple questions answer instantly;
-  complex ones use the agent tool loop.
+- **Ask Agent** — e.g. *"what the price of the 2600 x amd"*,
+  *"xbox prices"* or *"tell me about RX 6800xt"*. Simple and
+  family questions answer instantly with a variant table + graph;
+  complex ones use the agent tool loop, capped at ~35 seconds and
+  always summarising whatever it gathered.
 - **Check Community** — Facebook Marketplace/public groups +
   Reddit r/PakGamers WTS + OLX/Daraz, seller-style queries
   (RX580, 25k), with **per-source diagnostics**: found / saved /

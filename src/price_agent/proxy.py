@@ -235,6 +235,6 @@ def search_via_proxy(query: str, domains: list[str] | None,
     })
 
 
-def chat_via_proxy(payload: dict) -> dict:
+def chat_via_proxy(payload: dict, timeout: float = 20) -> dict:
     """POST /chat -> OpenRouter-shaped chat completion dict."""
-    return _post("/chat", payload, timeout=60)
+    return _post("/chat", payload, timeout=timeout)

@@ -276,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
     sweep.add_argument("--db", default="data/prices.db")
     agent = sub.add_parser("agent", help="LLM agent loop (needs OPENROUTER_API_KEY in .env)")
     agent.add_argument("goal", help='e.g. "Check RX 580 8GB market and chart it"')
-    agent.add_argument("--max-steps", type=int, default=8)
+    agent.add_argument("--max-steps", type=int, default=4)
     agent.add_argument("--db", default="data/prices.db")
     imp = sub.add_parser("import-post", help="import a pasted community post")
     imp.add_argument("text", help="post text with part + Rs price")

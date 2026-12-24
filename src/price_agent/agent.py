@@ -71,6 +71,9 @@ class OpenRouterClient:
     def __init__(self, model: str | None = None, sleep=time.sleep) -> None:
         self.model = model or optional_key("OPENROUTER_MODEL") or DEFAULT_MODEL
         self._sleep = sleep
+        # Per-step cap (v18): one free-model call may never eat the
+        # whole budget. run_agent tightens this to time remaining.
+        self.timeout = 20.0
 
     def __call__(self, messages: list[dict], tools: list[dict]) -> dict:
         body = {
@@ -82,7 +85,7 @@ class OpenRouterClient:
         if not optional_key("OPENROUTER_API_KEY") and \
                 chat_via() == "proxy":
             try:
-                return chat_via_proxy(body)
+                return chat_via_proxy(body, timeout=self.timeout)
             except ProxyError as exc:
                 raise RuntimeError(str(exc)) from exc
         key = require_key("OPENROUTER_API_KEY")
@@ -95,7 +98,7 @@ class OpenRouterClient:
                          "Authorization": f"Bearer {key}",
                          "X-Title": "Price Fetcher Agent"})
             try:
-                with urllib.request.urlopen(request, timeout=60) as resp:
+                with urllib.request.urlopen(request, timeout=self.timeout) as resp:
                     return json.loads(resp.read().decode("utf-8", "replace"))
             except urllib.error.HTTPError as exc:
                 if exc.code == 429 and attempt < 3:
@@ -109,8 +112,102 @@ class OpenRouterClient:
         raise RuntimeError("OpenRouter rate-limited after retries")
 
 
+def _rs(value) -> str:
+    return "—" if value is None else f"Rs {float(value):,.0f}"
+
+
+def synthesize_partial_answer(goal: str, tool_calls: list[dict],
+                              reason: str = "step_limit") -> str:
+    """Deterministic final answer from gathered tool results (v18).
+
+    Muhammad's screenshot: "xbox prices" waited 80.3s and got only
+    a raw step-limit message. That string must never be the whole
+    answer again — whatever the tools gathered is summarised here
+    as a table (parts checked, offers saved, lowest per bucket),
+    with errors named plainly and a concrete next step.
+    """
+    from .catalog import get_part
+    parts: list[str] = []
+    verdict_rows: list[tuple[str, dict]] = []
+    offers_saved = 0
+    errors: list[str] = []
+    chart_path = ""
+    for call in tool_calls or []:
+        result = call.get("result") or {}
+        args = call.get("arguments") or {}
+        pid = result.get("part_id") or args.get("part_id")
+        if pid and pid not in parts:
+            parts.append(pid)
+        if result.get("saved_offer_id"):
+            offers_saved += 1
+        diag = result.get("diagnostics") or {}
+        for row in (diag.get("per_source") or {}).values():
+            offers_saved += int(row.get("saved") or 0)
+        if isinstance(result.get("saved"), int):
+            offers_saved += result["saved"]
+        for verdict in result.get("verdicts") or []:
+            verdict_rows.append((pid or "", verdict))
+        if result.get("chart_path"):
+            chart_path = str(result["chart_path"])
+        if result.get("error"):
+            errors.append(str(result["error"]))
+    budget = ("time budget" if reason == "time_budget"
+              else "step budget")
+    lines = ["## What I found so far",
+             f"The agent reached its {budget}, so here is everything "
+             "gathered — summarised by Python, no price invented."]
+    if parts:
+        names = []
+        for pid in parts:
+            try:
+                names.append(get_part(pid).name)
+            except KeyError:
+                names.append(pid)
+        lines.append("**Parts checked:** " + ", ".join(names) + ".")
+    lines.append(f"**Offers saved this run:** {offers_saved}.")
+    usable = [(pid, v) for pid, v in verdict_rows
+              if v.get("lowest_pkr") is not None]
+    if usable:
+        lines += ["", "| Part | Bucket | Lowest | Median | Verdict |",
+                  "|---|---|---|---|---|"]
+        seen = set()
+        for pid, v in usable:
+            key = (pid, v.get("condition"), v.get("source"))
+            if key in seen:
+                continue
+            seen.add(key)
+            try:
+                name = get_part(pid).name if pid else "—"
+            except KeyError:
+                name = pid
+            verdict = (v.get("lowest_band") or "insufficient data"
+                       if v.get("status") == "ok"
+                       else "insufficient data")
+            lines.append(
+                f"| {name} | {v.get('condition')} · {v.get('source')} "
+                f"| **{_rs(v.get('lowest_pkr'))}** "
+                f"({v.get('lowest_store') or 'unknown seller'}) "
+                f"| {_rs(v.get('median_pkr'))} | {verdict} |")
+    elif verdict_rows:
+        lines.append("No in-stock offers in the buckets checked — "
+                     "insufficient data, no price guessed.")
+    else:
+        lines.append("No price verdict was reached yet — the tools "
+                     "above are as far as it got.")
+    if chart_path:
+        lines.append(f"Chart: {chart_path}")
+    unique_errors = list(dict.fromkeys(errors))[:3]
+    if unique_errors:
+        lines.append("**Blocked by:** " + " ".join(unique_errors))
+    lines.append("Next step: ask a narrower price question like "
+                 "\"price of RX 580 8GB\" or \"xbox prices\" — "
+                 "those answer deterministically in seconds.")
+    return "\n".join(lines)
+
+
 def run_agent(goal: str, tools: AgentTools, client=None,
-              max_steps: int = 8) -> AgentResult:
+              max_steps: int = 4, time_budget_s: float = 35.0,
+              clock=time.monotonic) -> AgentResult:
     """Tool-calling loop. `client` is injectable for mock tests."""
     if client is None:
         client = OpenRouterClient()
@@ -129,7 +226,16 @@ def run_agent(goal: str, tools: AgentTools, client=None,
     result = AgentResult(answer="", steps=0)
     empty_retried = False
     step = 0
+    started = clock()
     while step < max_steps:
+        remaining = time_budget_s - (clock() - started)
+        if remaining <= 0:
+            result.answer = synthesize_partial_answer(
+                goal, result.tool_calls, reason="time_budget")
+            result.stopped_reason = "time_budget"
+            return result
+        if hasattr(client, "timeout"):
+            client.timeout = max(1.0, min(20.0, remaining))
         step += 1
         result.steps = step
         response = client(messages, TOOL_SCHEMAS)
@@ -138,7 +244,8 @@ def run_agent(goal: str, tools: AgentTools, client=None,
         try:
             message = response["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):
-            result.answer = "Model returned an unreadable response; stopping."
+            result.answer = synthesize_partial_answer(
+                goal, result.tool_calls, reason="bad_model_response")
             result.stopped_reason = "bad_model_response"
             return result
         tool_calls = message.get("tool_calls") or []
@@ -192,7 +299,7 @@ def run_agent(goal: str, tools: AgentTools, client=None,
                 "role": "tool", "tool_call_id": call.get("id", name),
                 "content": json.dumps(tool_result, default=str)[:8000],
             })
-    result.answer = ("Stopped: step limit reached. Partial tool results "
-                     "above; ask again with a narrower goal.")
+    result.answer = synthesize_partial_answer(
+        goal, result.tool_calls, reason="step_limit")
     result.stopped_reason = "step_limit"
     return result

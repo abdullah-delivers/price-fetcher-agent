@@ -32,7 +32,8 @@ from urllib.parse import parse_qs, urlparse
 from .catalog import CATALOG, CATEGORY_ORDER, get_part
 from .chart import load_history, render_chart_html
 from .config import MissingKeyError, optional_key, save_keys
-from .graphs import bucket_bars_svg, distribution_svg, starter_bars_svg
+from .graphs import (bucket_bars_svg, distribution_svg, family_bars_svg,
+                     starter_bars_svg)
 from .pricing import CONDITIONS, SOURCES
 from .proxy import chat_via, mode_info, save_proxy_url
 from .store import PriceStore
@@ -456,6 +457,13 @@ class _Handler(BaseHTTPRequestHandler):
         # button (part_id, no free-text goal) and complex goals keep
         # the LLM agent. See fastpath.py for the routing rules.
         def add_graph(payload):
+            if payload.get("variants"):
+                try:
+                    payload["graph_svg"] = family_bars_svg(
+                        payload["variants"])
+                except Exception:
+                    pass
+                return payload
             pid = payload.get("part_id")
             if pid:
                 try:
@@ -471,11 +479,16 @@ class _Handler(BaseHTTPRequestHandler):
 
         if body.get("goal"):
             from .fastpath import (
-                classify_goal, run_fast_price, run_fast_variant)
+                classify_goal, run_fast_family, run_fast_price,
+                run_fast_variant)
             route = classify_goal(goal)
             if route["route"] == "fast":
                 with self._lock, _session(self._db) as (tools, store):
-                    if route.get("kind") == "variant":
+                    if route.get("kind") == "family":
+                        payload = run_fast_family(
+                            tools, store, route["candidates"],
+                            route.get("family_label") or "Family")
+                    elif route.get("kind") == "variant":
                         payload = run_fast_variant(
                             tools, store, route["candidates"])
                     else:
@@ -488,7 +501,8 @@ class _Handler(BaseHTTPRequestHandler):
         from .agent import run_agent  # local import: keeps UI start fast
         try:
             with self._lock, _session(self._db) as (tools, _store):
-                result = run_agent(goal, tools, max_steps=5)
+                result = run_agent(goal, tools, max_steps=4,
+                                   time_budget_s=35.0)
         except MissingKeyError:
             # v15 Free mode: complex goal, brain off — deterministic
             # fallback + unlock hint, never a dead error.
@@ -534,9 +548,19 @@ class _Handler(BaseHTTPRequestHandler):
             payload["usage_cost"] = cost
             self._send_json(200, add_graph(payload))
             return
+        llm_verdicts = []
+        llm_part = None
+        for call in result.tool_calls:
+            res = call.get("result") or {}
+            llm_part = llm_part or res.get("part_id") or \
+                (call.get("arguments") or {}).get("part_id")
+            llm_verdicts.extend(res.get("verdicts") or [])
         self._send_json(200, {
             "answer": result.answer,
             "mode": "llm",
+            "part_id": llm_part,
+            "graph_svg": bucket_bars_svg(llm_verdicts)
+            if llm_verdicts else "",
             "elapsed_ms": elapsed_ms(),
             "steps": result.steps,
             "stopped_reason": result.stopped_reason,
@@ -928,6 +952,10 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
 .community-cheapest{display:inline-block;background:linear-gradient(145deg,#14532d,#166534);
   color:#dcfce7;border:1.5px solid #22c55e;border-radius:999px;
   padding:6px 13px;font-weight:700;font-size:13px;margin:8px 0}
+.followups{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.followup-chip{border:1px solid #f5b800;background:transparent;color:#ffd21f;
+border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
+.followup-chip:hover{background:#f5b800;color:#17171b}
 .import-chips{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}
 .import-chip{border:1.5px solid var(--line);background:var(--panel2);color:var(--text);
   border-radius:999px;padding:7px 13px;font:650 12.5px inherit;cursor:pointer;transition:.2s}
@@ -2357,8 +2385,19 @@ function showAgentResult(data) {
     ? '<span class="community-cheapest">Community cheapest ' +
       esc(rs(cheap.price_pkr)) + " (" + esc(cheap.condition || "") +
       ")</span>" : "";
+  const followups = (data.followups || []).map((q, i) =>
+    '<button type="button" class="followup-chip" data-followup="' +
+    i + '">' + esc(q) + "</button>").join("");
   $("agentAnswer").innerHTML = chip + cheapChip +
-    (data.graph_svg || "") + "<div>" + html + "</div>";
+    (data.graph_svg || "") + "<div>" + html + "</div>" +
+    (followups ? '<div class="followups">' + followups + "</div>" : "");
+  $("agentAnswer").querySelectorAll("[data-followup]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const q = (data.followups || [])[Number(btn.dataset.followup)];
+      if (q) { $("goal").value = q; askAgent({goal: q},
+        "Checking saved data…"); }
+    });
+  });
   const tools = (data.tool_calls || []).map(c => c.name).join(", ");
   $("agentMeta").innerHTML =
     "<details><summary>Run details</summary><p>Steps: " +
@@ -2374,7 +2413,7 @@ async function askAgent(payload, label) {
     const secs = (Date.now() - started) / 1000;
     setStatus(label + "  " + secs.toFixed(1) + "s" +
       (secs >= 5
-        ? " — simple price questions answer fast; complex goals use the free model"
+        ? " — simple/family price questions answer fast; complex goals use the free model, capped at ~35s"
         : ""), true);
   };
   tick();
@@ -2406,7 +2445,7 @@ $("btnAgent").addEventListener("click", () => {
   if (!needPart()) return;
   askAgent({part_id: selected.id},
     "Free model thinking — checking the market for " + selected.name +
-    ", can take a minute…");
+    ", capped at ~35 seconds…");
 });
 $("btnGoal").addEventListener("click", () => {
   const goal = $("goal").value.trim();

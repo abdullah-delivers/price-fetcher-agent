@@ -6,7 +6,7 @@ The app runs **only on your computer** (127.0.0.1) and is
 
 ## Windows (easiest)
 
-1. Download the zip (`price-fetcher-agent-v17.zip`) or clone the repo.
+1. Download the zip (`price-fetcher-agent-v18.zip`) or clone the repo.
 2. Right-click the zip → **Extract All** (do not run it inside the zip).
 3. Open the extracted `price-fetcher-agent` folder.
 4. Double-click **`install.bat`**.
@@ -39,7 +39,7 @@ cd price-fetcher-agent
 Needs Python 3.11+ (`python3 --version`). Mac: `brew install python@3.12`
 if missing. Linux: your distro's `python3` + `python3-venv` package.
 
-## Modes — no keys needed (v17)
+## Modes — no keys needed (v18)
 
 | Mode | Badge | What works |
 |---|---|---|

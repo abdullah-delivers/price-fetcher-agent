@@ -55,8 +55,6 @@ class TestRouter(unittest.TestCase):
             "which is better, rx 580 8gb or 1050 ti?",
             "recommend a build with ryzen 2600x",
             "why is the 2600x price rising? show trend chart",
-            "5060 ti price",          # VRAM variant not stated
-            "rx 580 price",           # VRAM variant not stated
             "hello there",
             "price of a good pc",
         ):
@@ -101,15 +99,24 @@ class TestRouter(unittest.TestCase):
                 self.assertEqual(route["part_id"], part_id)
 
     def test_v9_ambiguous_variants_still_never_guessed(self):
+        # v18: ambiguous variant price questions list EVERY variant
+        # deterministically (family table) — still never guessed,
+        # and never the slow LLM loop ("xbox prices" 80.3s bug).
         for goal in (
             "rx 580 price",       # 4GB or 8GB?
             "5060 ti price",      # 8GB or 16GB?
             "3060 price",         # 8GB or 12GB?
             "rx 570 price",       # 4GB or 8GB?
-            "6800 xt 8gb price",  # wrong VRAM stated
             "ps5 price",          # disc or digital?
             "g pro x price",      # mouse or headset?
-            "ps5 discount price",  # "disc" inside "discount"
+        ):
+            with self.subTest(goal=goal):
+                route = classify_goal(goal)
+                self.assertEqual(route["route"], "fast", route)
+                self.assertEqual(route["kind"], "family", route)
+                self.assertGreaterEqual(len(route["candidates"]), 2)
+        for goal in (
+            "6800 xt 8gb price",  # wrong VRAM stated
             "compare 6800 xt vs 3070",
             "rx 580 8gb and 6800 xt price",  # two parts named
             "6800 xt 3070 price",            # two parts named

@@ -440,6 +440,93 @@ def ambiguous_candidates(goal: str) -> list[str]:
     return sorted(hits, key=lambda hit: get_part(hit).vram_gb or 0)
 
 
+# ------------------------------------------------------ family routing
+# v18: "xbox prices" took 80.3s in the LLM loop and ended in a raw
+# step-limit message. A brand/category/family question names no
+# single part, so identify_part returns None — but it must NEVER
+# enter the LLM loop. Deterministic family answer: every matching
+# catalog variant with saved lowest/median/band (or honest no-data),
+# a graph, and one-tap follow-ups. Ordered most-specific first.
+def _cat_ids(category: str) -> list[str]:
+    return [part.id for part in CATALOG if part.category == category]
+
+
+def _id_contains(*needles: str) -> list[str]:
+    return [part.id for part in CATALOG
+            if any(n in part.id for n in needles)]
+
+
+_FAMILIES: tuple[tuple[str, str, object], ...] = (
+    (r"\bxbox\b", "Xbox",
+     lambda: ["console-xbox-series-s", "console-xbox-series-x",
+              "console-xbox-controller"]),
+    (r"\b(?:ps\s*5|playstation\s*5)\b", "PlayStation 5",
+     lambda: ["console-ps5-disc", "console-ps5-digital",
+              "console-ps5-controller"]),
+    (r"\b(?:ps\s*4|playstation\s*4)\b", "PlayStation 4",
+     lambda: ["console-ps4-slim", "console-ps4-pro"]),
+    (r"\bplaystation\b|\bps\b", "PlayStation",
+     lambda: ["console-ps4-slim", "console-ps4-pro",
+              "console-ps5-disc", "console-ps5-digital",
+              "console-ps5-controller"]),
+    (r"\b(?:nintendo\s*)?switch\b", "Nintendo Switch",
+     lambda: ["console-switch-oled", "console-switch-lite"]),
+    (r"\bryzen\b", "AMD Ryzen",
+     lambda: ["ryzen-5-2600", "ryzen-5-2600x"]),
+    (r"\b(?:i5|intel)\b", "Intel Core i5",
+     lambda: ["i5-4570", "i5-4590", "i5-4690"]),
+    (r"\bddr\s*3\b", "DDR3 RAM", lambda: _id_contains("ram-ddr3")),
+    (r"\bddr\s*4\b", "DDR4 RAM", lambda: _id_contains("ram-ddr4")),
+    (r"\bddr\s*5\b", "DDR5 RAM", lambda: _id_contains("ram-ddr5")),
+    (r"\brtx\b", "NVIDIA RTX", lambda: _id_contains("rtx-")),
+    (r"\bgtx\b", "NVIDIA GTX", lambda: _id_contains("gtx-")),
+    (r"\brx\b", "AMD Radeon RX", lambda: _id_contains("rx-")),
+    (r"\blogitech\b", "Logitech", lambda: _id_contains("logitech")),
+    (r"\bcorsair\b", "Corsair", lambda: _id_contains("corsair")),
+    (r"\bsteelseries\b", "SteelSeries",
+     lambda: _id_contains("steelseries")),
+    (r"\bg\s*pro\s*x\b", "Logitech G Pro X",
+     lambda: ["mouse-logitech-g-pro-x-superlight",
+              "headset-logitech-g-pro-x"]),
+    (r"\b(?:gpu|graphics\s*card|graphic\s*card)\b",
+     "Graphics cards (GPU)", lambda: _cat_ids("gpu")),
+    (r"\b(?:cpu|processor)\b", "Processors (CPU)",
+     lambda: _cat_ids("cpu")),
+    (r"\b(?:ram|memory)\b", "RAM", lambda: _cat_ids("ram")),
+    (r"\bmonitor\b", "Monitors", lambda: _cat_ids("monitor")),
+    (r"\bmouse\b", "Gaming mice", lambda: _cat_ids("mouse")),
+    (r"\b(?:headset|headphones?)\b", "Headsets",
+     lambda: _cat_ids("headset")),
+    (r"\bkeyboard\b", "Keyboards", lambda: _cat_ids("keyboard")),
+    (r"\b(?:psu|power\s*supply)\b", "Power supplies (PSU)",
+     lambda: _cat_ids("psu")),
+    (r"\bcooler\b", "CPU coolers", lambda: _cat_ids("cooler")),
+    (r"\bcase\b", "PC cases", lambda: _cat_ids("case")),
+    (r"\bchair\b", "Chairs", lambda: _cat_ids("chair")),
+    (r"\bconsole\b", "Consoles", lambda: _cat_ids("console")),
+    (r"\bmotherboard\b", "Motherboards",
+     lambda: _cat_ids("motherboard")),
+    (r"\bnvidia\b", "NVIDIA graphics cards",
+     lambda: _id_contains("gtx-", "rtx-")),
+    (r"\bamd\b", "AMD (Ryzen + Radeon)",
+     lambda: ["ryzen-5-2600", "ryzen-5-2600x"] + _id_contains("rx-")),
+)
+
+
+def family_match(goal: str) -> dict | None:
+    """Brand/category/family named in a goal, else None (v18)."""
+    if not isinstance(goal, str) or not goal.strip():
+        return None
+    text = _normalise(goal)
+    for pattern, label, ids_fn in _FAMILIES:
+        if re.search(pattern, text):
+            ids = [pid for pid in ids_fn()
+                   if any(part.id == pid for part in CATALOG)]
+            if ids:
+                return {"label": label, "candidates": ids}
+    return None
+
+
 def classify_goal(goal: str) -> dict:
     """Route a free-text goal: {"route": "fast"|"llm", "kind": ...}.
 
@@ -451,25 +538,54 @@ def classify_goal(goal: str) -> dict:
     if not isinstance(goal, str) or not goal.strip():
         return {"route": "llm", "part_id": None, "kind": None,
                 "reason": "empty goal"}
+    about = bool(_ABOUT_RE.search(goal))
+    simple = bool(_SIMPLE_RE.search(goal))
+    words = _normalise(goal).split()
+    bare = len([w for w in words if w not in _FILLER]) <= 4
     if _COMPLEX_RE.search(goal):
+        # A family table IS the deterministic comparison for a
+        # brand/category-only question ("which xbox is better",
+        # "compare gpu prices") — never the slow LLM loop (v18).
+        family = family_match(goal)
+        if family and identify_part(goal) is None and not \
+                _relaxed_matches(goal, ignore_vram=True) and re.search(
+                r"\b(compare|comparison|vs\.?|versus|better|"
+                r"which one|difference|between)\b", goal, re.I):
+            return {"route": "fast", "part_id": None,
+                    "kind": "family", "candidates": family["candidates"],
+                    "family_label": family["label"],
+                    "reason": "family comparison — deterministic table"}
         return {"route": "llm", "part_id": None, "kind": None,
                 "reason": "complex/comparative goal — agent brain"}
-    about = bool(_ABOUT_RE.search(goal))
     part_id = identify_part(goal)
     if part_id is None:
-        if about:
-            candidates = ambiguous_candidates(goal)
-            if candidates:
+        candidates = ambiguous_candidates(goal)
+        if candidates and (simple or about or bare):
+            if about and not simple:
                 return {"route": "fast", "part_id": None,
                         "kind": "variant", "candidates": candidates,
                         "reason": "ambiguous family — ask variant, "
                                   "never guess"}
+            label = get_part(candidates[0]).name.rsplit(" ", 1)[0]
+            return {"route": "fast", "part_id": None,
+                    "kind": "family", "candidates": candidates,
+                    "family_label": label,
+                    "reason": "ambiguous variant — list every variant "
+                              "with prices, never guess"}
+        family = family_match(goal)
+        # Two different parts named is not a family question.
+        named = _relaxed_matches(goal, ignore_vram=True)
+        if len({_gpu_family(pid) for pid in named}) > 1:
+            family = None
+        if family and (simple or about or bare):
+            return {"route": "fast", "part_id": None,
+                    "kind": "family", "candidates": family["candidates"],
+                    "family_label": family["label"],
+                    "reason": "brand/category family — deterministic "
+                              "variant table, never the LLM loop"}
         return {"route": "llm", "part_id": None, "kind": None,
                 "reason": "no single part confidently identified"}
-    words = _normalise(goal).split()
-    simple = bool(_SIMPLE_RE.search(goal))
     # Just the part name (plus filler) is also a price lookup here.
-    bare = len([w for w in words if w not in _FILLER]) <= 4
     if simple:
         return {"route": "fast", "part_id": part_id, "kind": "price",
                 "reason": "simple price query, one part"}
@@ -705,6 +821,147 @@ def run_fast_variant(tools, store, candidate_ids: list[str]) -> dict:
     }
 
 
+def _variant_row(tools, store, part) -> dict:
+    """Best saved-price summary for one family variant (v18)."""
+    verdicts = tools.compare_prices(part.id).get("verdicts") or []
+    best = None
+    for verdict in verdicts:
+        offers = [o for o in (verdict.get("offers") or [])
+                  if o.get("in_stock")]
+        if not offers:
+            continue
+        lowest = min(offers, key=lambda o: float(o.get("price_pkr") or 0))
+        row = {
+            "part_id": part.id, "name": part.name,
+            "lowest_pkr": float(lowest.get("price_pkr") or 0),
+            "lowest_store": lowest.get("store") or "unknown seller",
+            "lowest_url": lowest.get("url") or "",
+            "bucket": f"{verdict.get('condition')} · "
+                      f"{verdict.get('source')}",
+            "median_pkr": verdict.get("median_pkr"),
+            "band": verdict.get("lowest_band") or "",
+            "status": verdict.get("status") or "",
+            "n_stores": verdict.get("n_stores") or 0,
+        }
+        if best is None or row["lowest_pkr"] < best["lowest_pkr"]:
+            best = row
+    if best is None:
+        return {"part_id": part.id, "name": part.name,
+                "lowest_pkr": None, "lowest_store": "",
+                "lowest_url": "", "bucket": "", "median_pkr": None,
+                "band": "", "status": "no_data", "n_stores": 0}
+    return best
+
+
+def run_fast_family(tools, store, candidate_ids: list[str],
+                    family_label: str = "Family") -> dict:
+    """Deterministic family answer (v18) — never the LLM loop.
+
+    Every variant listed with saved lowest/median/band or honest
+    no-data. Variants with nothing saved get a bounded live check
+    (store sweep when seed pages exist + public community search
+    when own Exa key / hosted proxy is available), at most 3
+    variants, stopping community checks at the first upstream
+    error so a broken proxy (401 secrets) cannot burn time/quota.
+    """
+    parts = [get_part(pid) for pid in candidate_ids]
+    rows = {part.id: _variant_row(tools, store, part) for part in parts}
+    checked: list[str] = []
+    failures: list[str] = []
+    missing = [part for part in parts
+               if rows[part.id]["lowest_pkr"] is None]
+    search_on = bool(optional_key("EXA_API_KEY") or proxy_configured())
+    live = missing[:3]
+    community_stopped = False
+    for part in live:
+        if seed_for(part.id, tools.seed_path):
+            sweep = tools.sweep(part.id, dry_run=False, make_chart=False)
+            if sweep.get("error"):
+                failures.append(f"{part.name} stores: {sweep['error']}")
+            else:
+                checked.append(f"{part.name} store sweep")
+        if search_on and not community_stopped:
+            community = tools.check_community_posts(part.id)
+            diag = community.get("diagnostics") or {}
+            errors = sum(int(r.get("errors") or 0)
+                         for r in (diag.get("per_source") or {}).values())
+            if community.get("error") or errors:
+                community_stopped = True
+                failures.append(
+                    "community search upstream error (proxy/key "
+                    "rejected — check Cloudflare secrets are the "
+                    "current, unswapped keys); stopped after first "
+                    "variant to save time/quota")
+            else:
+                checked.append(f"{part.name} community check")
+        rows[part.id] = _variant_row(tools, store, part)
+    if missing and not search_on:
+        failures.append(
+            "community search off (Free mode / no proxy) — variants "
+            "with no saved price were not live-searched")
+    if len(missing) > 3:
+        failures.append(
+            f"live check bounded to 3 variants; "
+            f"{len(missing) - 3} more have no saved price yet — "
+            "ask for one by name for a full check")
+    ordered = [rows[part.id] for part in parts]
+    # Big families (GPU 54): saved-price variants first, cap table.
+    display = ordered
+    if len(ordered) > 15:
+        with_price = [r for r in ordered if r["lowest_pkr"]]
+        without = [r for r in ordered if not r["lowest_pkr"]]
+        display = (with_price + without)[:15]
+    lines = [f"## {family_label} — prices in Pakistan",
+             f"{len(parts)} catalog variant(s). Lowest saved price "
+             "per variant; buckets are never mixed and no price is "
+             "guessed.", "",
+             "| Variant | Lowest saved | Median | Verdict |",
+             "|---|---|---|---|"]
+    for row in display:
+        if row["lowest_pkr"] is None:
+            lines.append(f"| {row['name']} | no saved price yet | — "
+                         "| insufficient data |")
+        else:
+            verdict = (f"{row['band']} ({row['bucket']})"
+                       if row["status"] == "ok" and row["band"]
+                       else f"insufficient data ({row['bucket']}, "
+                            f"{row['n_stores']} store(s))")
+            lines.append(
+                f"| {row['name']} | **{_rs(row['lowest_pkr'])}** at "
+                f"{row['lowest_store']} | {_rs(row['median_pkr'])} "
+                f"| {verdict} |")
+    if len(display) < len(parts):
+        lines.append(f"Showing {len(display)} of {len(parts)} "
+                     "variants (saved prices first) — ask a model "
+                     "by name, e.g. \"price of RX 580 8GB\".")
+    if checked:
+        lines.append("Checked just now: " + "; ".join(checked) + ".")
+    if failures:
+        lines.append("Could not check: " + "; ".join(failures) + ".")
+    followups = [f"price of {part.name}" for part in parts[:3]]
+    lines.append("Tap a follow-up below, or ask e.g. "
+                 f"\"price of {parts[0].name}\".")
+    return {
+        "answer": "\n".join(lines),
+        "mode": "fast-family",
+        "kind": "family",
+        "part_id": None,
+        "part_name": None,
+        "family_label": family_label,
+        "candidates": candidate_ids,
+        "variants": display,
+        "followups": followups,
+        "steps": 0,
+        "stopped_reason": "fast_path",
+        "tool_calls": [{"name": "fast_family_router",
+                        "arguments": {"family": family_label,
+                                      "variants": len(parts)}}],
+        "usage_cost": 0.0,
+        "checked": checked,
+        "failures": failures,
+    }
+
+
 EMPTY_ANSWER_MESSAGE = (
     "The free model returned an empty answer. Try asking as a price "
     "question, e.g. 'price of RX 6800 XT', or press Check Community "
@@ -719,7 +976,15 @@ def empty_answer_fallback(tools, store, goal: str) -> dict:
     the UI never shows a raw empty answer again.
     """
     part_id = identify_part(goal)
-    if part_id:
+    family = family_match(goal) if not part_id else None
+    if family:
+        payload = run_fast_family(tools, store, family["candidates"],
+                                  family["label"])
+        payload["answer"] = (
+            "The free model returned an empty answer, so here is "
+            "the deterministic family answer instead:\n\n"
+            + payload["answer"])
+    elif part_id:
         payload = run_fast_price(tools, store, part_id, kind="profile")
         payload["answer"] = (
             "The free model returned an empty answer, so here is "
@@ -768,7 +1033,12 @@ def free_mode_fallback(tools, store, goal: str,
                 "needed for everything else), so here is the "
                 "deterministic answer instead:")
     part_id = identify_part(goal)
-    if part_id:
+    family = family_match(goal) if not part_id else None
+    if family:
+        payload = run_fast_family(tools, store, family["candidates"],
+                                  family["label"])
+        payload["answer"] = head + "\n\n" + payload["answer"]
+    elif part_id:
         payload = run_fast_price(tools, store, part_id, kind="profile")
         payload["answer"] = head + "\n\n" + payload["answer"]
     else:
