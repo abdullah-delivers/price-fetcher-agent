@@ -116,7 +116,8 @@ class TestInstallArtifacts(unittest.TestCase):
     def test_docs_install_first(self):
         readme = (ROOT / "README.md").read_text()
         self.assertLess(readme.index("Install in 2 minutes"),
-                        readme.index("## Status:"))
+                        readme.index("## How to use"))
+        self.assertLess(len(readme.splitlines()), 150)  # concise README
         self.assertIn("install.bat", readme)
         install = (ROOT / "INSTALL.md").read_text()
         for marker in ("SmartScreen", "Troubleshooting", "Uninstall",
