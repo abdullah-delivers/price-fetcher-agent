@@ -106,6 +106,9 @@ _ALIASES: tuple[tuple[str, str], ...] = (
     (r"\b(?:ryzen|r5|amd)\b.*\b2600\b(?!\s*x)", "ryzen-5-2600"),
     (r"\b2600\b(?!\s*x).*\b(?:ryzen|r5|amd)\b", "ryzen-5-2600"),
     (r"\bh\s*81\s*m?\b", "h81-motherboard"),
+    # "5 2600" = Ryzen 5 2600 (Muhammad screenshot v20).
+    (r"\b5\s+2600\s*x\b", "ryzen-5-2600x"),
+    (r"\b5\s+2600\b(?!\s*x)", "ryzen-5-2600"),
 )
 
 def _normalise(goal: str) -> str:
@@ -313,6 +316,20 @@ def _relaxed_matches(goal: str, ignore_vram: bool = False) -> list[str]:
     stated_vram = stated_vram_gb(goal)
     hits: list[str] = []
     for part in CATALOG:
+        # v20 context guards: "rx 570" is a GPU, not an X570 board
+        # (compact "rx570" contains "x570"); "B560 motherboard" is
+        # not an RX 560 (bare "560" inside "b560").
+        if part.category == "motherboard" and re.search(
+                r"\brx\s*\d", _normalise(goal)) and not re.search(
+                r"\b(motherboard|board|gigabyte|msi|asus|asrock)\b",
+                _normalise(goal)):
+            continue
+        if part.category == "gpu" and re.search(
+                r"\b(motherboard|board)\b", _normalise(goal)) \
+                and not re.search(
+                r"\b(rx|gtx|rtx|gpu|graphics|graphic|radeon|geforce)\b",
+                _normalise(goal)):
+            continue
         if any(_forbidden_present(token, squashed, words, boundaries)
                for token in part.forbidden):
             continue
@@ -528,27 +545,49 @@ def family_match(goal: str) -> dict | None:
     return None
 
 
-def two_part_match(goal: str) -> list[str] | None:
-    """Two named parts -> side-by-side fast comparison (v19).
+_BUNDLE_SPLIT_RE = re.compile(
+    r"\b(?:along\s+with|with|and|vs\.?|versus|or)\b|\+|,", re.I)
+_BUNDLE_WORD_RE = re.compile(
+    r"\b(?:with|along\s+with|bundle|combo)\b|\+", re.I)
 
-    "what the price for the 6600 and 6600xt" (Muhammad screenshot)
-    must answer both variants in one table/graph, never the LLM
-    loop and never only the second part. Split on and/vs/or, then
+
+def two_part_match(goal: str) -> list[str] | None:
+    """Two named parts -> deterministic fast answer (v19/v20).
+
+    "what the price for the 6600 and 6600xt" and the v20
+    screenshot "please let me know the price of 5 2600 with a320
+    gigabyte" must answer BOTH parts side by side (+ bundle
+    total), never the LLM loop. Split on and/vs/or/with/+/comma,
     identify each side independently; both must resolve to
-    different catalog parts.
+    different catalog parts. Brand words on a side ("a320
+    gigabyte") resolve via the chipset catalog part.
     """
-    if not re.search(r"\b(and|vs\.?|versus|or)\b|,", goal, re.I):
+    if not _BUNDLE_SPLIT_RE.search(goal):
         return None
-    sides = re.split(r"\b(?:and|vs\.?|versus|or)\b|,", goal,
-                     flags=re.I)
+    sides = _BUNDLE_SPLIT_RE.split(goal)
     found: list[str] = []
     for side in sides:
         side = side.strip()
+        # Strip bundle filler so "bundle price of X" sides resolve.
+        side = re.sub(r"\b(bundle|combo|price|prices|cost|total)\b",
+                      " ", side, flags=re.I).strip()
         if not side:
             continue
         part_id = identify_part(side)
         if part_id and part_id not in found:
             found.append(part_id)
+    if len(found) == 1:
+        # Bare CPU model beside a motherboard: "2600 with b450"
+        # is a Ryzen 5 2600 bundle (AM4 board context), never a
+        # guess on its own — only inside a two-part question.
+        board = get_part(found[0])
+        if board.category == "motherboard":
+            for side in sides:
+                words = _normalise(side).split()
+                if "2600x" in words or ("2600" in words and "x" in words):
+                    found.insert(0, "ryzen-5-2600x"); break
+                if "2600" in words:
+                    found.insert(0, "ryzen-5-2600"); break
     return found if len(found) == 2 else None
 
 
@@ -568,10 +607,17 @@ def classify_goal(goal: str) -> dict:
     # Two named parts + price/compare wording: deterministic
     # side-by-side table (v19), before complex/single routing.
     two = two_part_match(goal)
-    if two and simple and not re.search(
+    if two and (simple or _BUNDLE_WORD_RE.search(goal)) and not re.search(
             r"\b(better|should i|recommend|worth|build)\b",
             goal, re.I):
         names = [get_part(pid).name for pid in two]
+        if _BUNDLE_WORD_RE.search(goal):
+            return {"route": "fast", "part_id": None, "kind": "bundle",
+                    "candidates": two,
+                    "family_label": " + ".join(names),
+                    "reason": "bundle/combo of two named parts — "
+                              "deterministic side-by-side + total, "
+                              "never the LLM loop"}
         return {"route": "fast", "part_id": None, "kind": "family",
                 "candidates": two,
                 "family_label": " vs ".join(names),
@@ -609,6 +655,21 @@ def classify_goal(goal: str) -> dict:
                     "family_label": label,
                     "reason": "ambiguous variant — list every variant "
                               "with prices, never guess"}
+        # Specific non-catalog model (digit token, e.g. Logitech
+        # G29) beats brand family table — open-world check (v20).
+        if simple:
+            from .openworld import extract_phrase, phrase_tokens
+            _phrase, _hint = extract_phrase(goal)
+            _family_words = {"ps5", "ps4", "xbox", "switch", "ryzen",
+                             "ddr3", "ddr4", "ddr5", "rtx", "gtx", "rx"}
+            if any(any(c.isdigit() for c in tok)
+                   for tok in phrase_tokens(_phrase)) and not (
+                    set(phrase_tokens(_phrase)) <= _family_words) and not \
+                    _relaxed_matches(goal, ignore_vram=True):
+                return {"route": "fast", "part_id": None,
+                        "kind": "open_world", "phrase": _phrase,
+                        "reason": "specific non-catalog model — "
+                                  "open-world internet check"}
         family = family_match(goal)
         # Two different parts named is not a family question.
         named = _relaxed_matches(goal, ignore_vram=True)
@@ -620,6 +681,23 @@ def classify_goal(goal: str) -> dict:
                     "family_label": family["label"],
                     "reason": "brand/category family — deterministic "
                               "variant table, never the LLM loop"}
+        # Open-world (v20): random component price question —
+        # deterministic internet check, never unknown-part dead end.
+        if simple:
+            from .openworld import extract_phrase, phrase_tokens
+            phrase, _hint = extract_phrase(goal)
+            _toks = phrase_tokens(phrase)
+            _generic = {"good", "pc", "gaming", "best", "cheap",
+                        "computer", "setup", "build"}
+            if len(phrase) >= 3 and (
+                    any(any(c.isdigit() for c in tok) for tok in _toks)
+                    or (len(_toks) >= 2
+                        and not set(_toks) <= _generic)) and not \
+                    _relaxed_matches(goal, ignore_vram=True):
+                return {"route": "fast", "part_id": None,
+                        "kind": "open_world", "phrase": phrase,
+                        "reason": "non-catalog price question — "
+                                  "open-world internet check"}
         return {"route": "llm", "part_id": None, "kind": None,
                 "reason": "no single part confidently identified"}
     # Just the part name (plus filler) is also a price lookup here.
@@ -1118,6 +1196,86 @@ def run_fast_family(tools, store, candidate_ids: list[str],
     }
 
 
+
+def _bucket_lowests(tools, part_id: str) -> dict[str, dict]:
+    """Lowest in-stock offer per bucket for one part."""
+    out: dict[str, dict] = {}
+    for verdict in tools.compare_prices(part_id).get("verdicts") or []:
+        offers = [o for o in (verdict.get("offers") or [])
+                  if o.get("in_stock")]
+        if not offers:
+            continue
+        lowest = min(offers, key=lambda o: float(o.get("price_pkr") or 0))
+        bucket = f"{verdict.get('condition')} · {verdict.get('source')}"
+        out[bucket] = {
+            "price": float(lowest.get("price_pkr") or 0),
+            "store": lowest.get("display_store") or clean_seller_label(
+                lowest.get("store") or "", lowest.get("source") or "",
+                lowest.get("url") or ""),
+            "url": lowest.get("url") or "",
+        }
+    return out
+
+
+def run_fast_bundle(tools, store, candidate_ids: list[str],
+                    family_label: str = "Bundle") -> dict:
+    """Bundle/combo answer (v20): both parts + labelled total.
+
+    Reuses the family table (bounded live check for missing
+    variants, cache, diagnostics), then adds bundle totals:
+    same-bucket totals first (used·community + used·community),
+    else the cheapest combination with EACH part's bucket
+    labelled — used and new are never silently mixed in a total.
+    """
+    payload = run_fast_family(tools, store, candidate_ids, family_label)
+    parts = [get_part(pid) for pid in candidate_ids]
+    per_part = [_bucket_lowests(tools, pid) for pid in candidate_ids]
+    lines = ["", "## Bundle total"]
+    totals: list[dict] = []
+    common = set(per_part[0]) & set(per_part[1]) if len(per_part) == 2 else set()
+    for bucket in sorted(common):
+        total = sum(per_part[i][bucket]["price"] for i in range(2))
+        totals.append({"bucket": bucket, "total_pkr": total,
+                       "same_bucket": True})
+        lines.append(
+            f"**{bucket} bundle: {_rs(total)}** = "
+            + " + ".join(
+                f"{parts[i].name} {_rs(per_part[i][bucket]['price'])} "
+                f"at {per_part[i][bucket]['store']}"
+                + (f" ({per_part[i][bucket]['url']})"
+                   if per_part[i][bucket]["url"] else "")
+                for i in range(2)) + ".")
+    if not totals and all(per_part):
+        picks = [min(d.items(), key=lambda kv: kv[1]["price"])
+                 for d in per_part]
+        total = sum(pick[1]["price"] for pick in picks)
+        totals.append({"bucket": "mixed (labelled)",
+                       "total_pkr": total, "same_bucket": False})
+        lines.append(
+            f"**Cheapest combination: {_rs(total)}** = "
+            + " + ".join(
+                f"{parts[i].name} {_rs(picks[i][1]['price'])} "
+                f"({picks[i][0]}, at {picks[i][1]['store']})"
+                for i in range(2))
+            + ". Buckets differ per part and are labelled — "
+              "not a like-for-like bundle price.")
+    if not totals:
+        missing = [parts[i].name for i in range(len(parts))
+                   if not per_part[i]]
+        lines.append(
+            "No bundle total yet — no saved/live price for "
+            + ", ".join(missing)
+            + ", so no total is guessed. Press **Check** on that "
+              "row above, or paste a listing in **Import Post**.")
+    payload["answer"] = payload["answer"] + "\n" + "\n".join(lines)
+    payload["mode"] = "fast-bundle"
+    payload["kind"] = "bundle"
+    payload["bundle_totals"] = totals
+    payload["tool_calls"] = [{"name": "fast_bundle_router",
+        "arguments": {"parts": candidate_ids}}]
+    return payload
+
+
 EMPTY_ANSWER_MESSAGE = (
     "The free model returned an empty answer. Try asking as a price "
     "question, e.g. 'price of RX 6800 XT', or press Check Community "
@@ -1131,9 +1289,17 @@ def empty_answer_fallback(tools, store, goal: str) -> dict:
     question; otherwise an honest message. Mode is "fallback" so
     the UI never shows a raw empty answer again.
     """
+    route = classify_goal(goal)
     part_id = identify_part(goal)
     family = family_match(goal) if not part_id else None
-    if family:
+    if route.get("kind") == "bundle":
+        payload = run_fast_bundle(tools, store, route["candidates"],
+                                  route.get("family_label") or "Bundle")
+        payload["answer"] = (
+            "The free model returned an empty answer, so here is "
+            "the deterministic bundle answer instead:\n\n"
+            + payload["answer"])
+    elif family:
         payload = run_fast_family(tools, store, family["candidates"],
                                   family["label"])
         payload["answer"] = (
@@ -1188,9 +1354,14 @@ def free_mode_fallback(tools, store, goal: str,
         head = ("**Free mode** — the agent brain is off (no keys "
                 "needed for everything else), so here is the "
                 "deterministic answer instead:")
+    route = classify_goal(goal)
     part_id = identify_part(goal)
     family = family_match(goal) if not part_id else None
-    if family:
+    if route.get("kind") == "bundle":
+        payload = run_fast_bundle(tools, store, route["candidates"],
+                                  route.get("family_label") or "Bundle")
+        payload["answer"] = head + "\n\n" + payload["answer"]
+    elif family:
         payload = run_fast_family(tools, store, family["candidates"],
                                   family["label"])
         payload["answer"] = head + "\n\n" + payload["answer"]

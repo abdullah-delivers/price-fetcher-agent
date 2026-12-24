@@ -165,6 +165,30 @@ def synthesize_partial_answer(goal: str, tool_calls: list[dict],
                 names.append(pid)
         lines.append("**Parts checked:** " + ", ".join(names) + ".")
     lines.append(f"**Offers saved this run:** {offers_saved}.")
+    # v20: show the actual saved offers (price + link) even when
+    # no verdict was reached — "offers saved: 3" alone is useless.
+    saved_rows: list[str] = []
+    for call in tool_calls or []:
+        result = call.get("result") or {}
+        for verdict in result.get("verdicts") or []:
+            for offer in verdict.get("offers") or []:
+                if offer.get("price_pkr") is not None:
+                    saved_rows.append(
+                        f"- {_rs(offer.get('price_pkr'))} "
+                        f"({verdict.get('condition')} · "
+                        f"{verdict.get('source')}) at "
+                        f"{offer.get('display_store') or offer.get('store') or 'listing'}"
+                        + (f" — {offer['url']}" if offer.get("url") else ""))
+        offer = result.get("offer") or {}
+        if offer.get("price_pkr") is not None:
+            saved_rows.append(
+                f"- {_rs(offer.get('price_pkr'))} "
+                f"({offer.get('condition')} · {offer.get('source')}) "
+                f"at {offer.get('store') or 'listing'}"
+                + (f" — {offer['url']}" if offer.get("url") else ""))
+    if saved_rows:
+        lines.append("**Saved offers:**")
+        lines += list(dict.fromkeys(saved_rows))[:10]
     usable = [(pid, v) for pid, v in verdict_rows
               if v.get("lowest_pkr") is not None]
     if usable:
@@ -206,9 +230,25 @@ def synthesize_partial_answer(goal: str, tool_calls: list[dict],
     unique_errors = list(dict.fromkeys(errors))[:3]
     if unique_errors:
         lines.append("**Blocked by:** " + " ".join(unique_errors))
-    lines.append("Next step: ask a narrower price question like "
-                 "\"price of RX 580 8GB\" or \"xbox prices\" — "
-                 "those answer deterministically in seconds.")
+    known = [pid for pid in parts
+             if pid in __import__("price_agent.catalog",
+                                  fromlist=["PARTS_BY_ID"]).PARTS_BY_ID]
+    if known:
+        names = []
+        for pid in known:
+            try:
+                names.append(get_part(pid).name)
+            except KeyError:
+                pass
+        lines.append(
+            "Next step: press **Sweep Stores** / **Check Community** "
+            "for " + " + ".join(names)
+            + ", or ask \"price of " + " with ".join(names)
+            + "\" — that answers deterministically in seconds.")
+    else:
+        lines.append("Next step: ask a narrower price question like "
+                     "\"price of RX 580 8GB\" or \"xbox prices\" — "
+                     "those answer deterministically in seconds.")
     return "\n".join(lines)
 
 

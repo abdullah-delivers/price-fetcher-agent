@@ -34,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-USER_AGENT = ("PriceFetcherAgent/0.19 (personal price checker; "
+USER_AGENT = ("PriceFetcherAgent/0.20 (personal price checker; "
               "polite, low volume)")
 MAX_BYTES = 2_500_000
 FETCH_TIMEOUT = 6  # v19: never hang on one store

@@ -53,6 +53,28 @@ class MatchResult:
     reason: str
 
 
+_CHIPSET_RE = re.compile(r"^[abhx]\d{3}$")
+
+
+def _present(token: str, text: str) -> bool:
+    """Token in compact text; chipset tokens need a real mention.
+
+    "rx570" (GPU) contains "x570" (motherboard chipset) — that
+    occurrence is the GPU model, not a board. Brand-glued boards
+    ("gigabytea320m") still count.
+    """
+    start = 0
+    while True:
+        i = text.find(token, start)
+        if i < 0:
+            return False
+        if _CHIPSET_RE.match(token) and i > 0 and text[i - 1] == "r" \
+                and token[0] == "x":
+            start = i + 1
+            continue
+        return True
+
+
 def match_title(title: str, part: Part) -> MatchResult:
     """Decide whether a listing title is exactly this part."""
     text = compact(title)
@@ -62,11 +84,11 @@ def match_title(title: str, part: Part) -> MatchResult:
             return MatchResult(part.id, False, f"rejected: listing looks like '{token}' (not a working component)")
 
     for token in part.forbidden:
-        if token in text:
+        if _present(token, text):
             return MatchResult(part.id, False, f"rejected: forbidden token '{token}' means a different variant")
 
     for group in part.mandatory:
-        if not any(token in text for token in group):
+        if not any(_present(token, text) for token in group):
             wanted = " or ".join(group)
             return MatchResult(part.id, False, f"no match: missing mandatory token ({wanted})")
 

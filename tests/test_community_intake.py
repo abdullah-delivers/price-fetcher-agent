@@ -24,9 +24,9 @@ def matches(title: str, part_id: str) -> bool:
 
 
 class TestConsoleCatalog(unittest.TestCase):
-    def test_ten_console_parts_183_total(self):
+    def test_ten_console_parts_197_total(self):
         self.assertEqual(catalog_counts()["console"], 10)
-        self.assertEqual(len(CATALOG), 183)
+        self.assertEqual(len(CATALOG), 197)
 
     def test_console_exact_variants(self):
         self.assertTrue(matches("PS4 Slim 1TB used Lahore", "console-ps4-slim"))

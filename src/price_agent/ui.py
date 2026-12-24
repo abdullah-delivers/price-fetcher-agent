@@ -333,16 +333,24 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _parts(self, query: dict) -> None:
         category = query.get("category") or None
-        if category is not None and category not in CATEGORY_ORDER:
+        if category is not None and category not in CATEGORY_ORDER + ("custom",):
             raise _BadRequest(f"unknown category {category!r}")
         parts = [p for p in CATALOG
                  if category is None or p.category == category]
+        part_rows = [{"id": p.id, "name": p.name, "category": p.category,
+                      "expected_conditions": list(p.expected_conditions)}
+                     for p in parts]
+        categories = list(CATEGORY_ORDER)
+        if category in (None, "custom"):
+            with _session(self._db) as (_tools, store):
+                custom = store.custom_parts()
+            if custom:
+                part_rows += custom
+                categories = categories + ["custom"]
         self._send_json(200, {
-            "count": len(parts),
-            "categories": list(CATEGORY_ORDER),
-            "parts": [{"id": p.id, "name": p.name, "category": p.category,
-                       "expected_conditions": list(p.expected_conditions)}
-                      for p in parts],
+            "count": len(part_rows),
+            "categories": categories,
+            "parts": part_rows,
         })
 
     def _status(self) -> None:
@@ -502,12 +510,19 @@ class _Handler(BaseHTTPRequestHandler):
 
         if body.get("goal"):
             from .fastpath import (
-                classify_goal, run_fast_family, run_fast_price,
-                run_fast_variant)
+                classify_goal, run_fast_bundle, run_fast_family,
+                run_fast_price, run_fast_variant)
             route = classify_goal(goal)
             if route["route"] == "fast":
                 with self._lock, _session(self._db) as (tools, store):
-                    if route.get("kind") == "family":
+                    if route.get("kind") == "open_world":
+                        from .openworld import run_open_world
+                        payload = run_open_world(tools, store, goal)
+                    elif route.get("kind") == "bundle":
+                        payload = run_fast_bundle(
+                            tools, store, route["candidates"],
+                            route.get("family_label") or "Bundle")
+                    elif route.get("kind") == "family":
                         payload = run_fast_family(
                             tools, store, route["candidates"],
                             route.get("family_label") or "Family")
@@ -1144,7 +1159,7 @@ border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
 
 <main>
   <section class="card" style="--d:0s" aria-label="Choose a part">
-    <h2>Components <span class="accent" id="partsCount">(183)</span></h2>
+    <h2>Components <span class="accent" id="partsCount">(197)</span></h2>
     <label for="search">Search</label>
     <input id="search" type="search" placeholder="e.g. RX 580, Ryzen, monitor 144">
     <label for="category">Category</label>

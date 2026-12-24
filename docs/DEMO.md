@@ -27,7 +27,13 @@
    Pack** → white completion card with score ring; click the
    Roblox Geralt to hear his verdict line.
 
-Expected: simple/family/compare answers in under a second from
+5. **Bundle + open-world (60s):** Ask Agent:
+   `price of 5 2600 with a320 gigabyte` → both parts + labelled
+   bundle total instantly. Then `price of Logitech G29 steering
+   wheel Pakistan` → live internet listings (not in catalog,
+   variant not verified), saved as a custom part.
+
+Expected: simple/family/compare/bundle answers in under a second from
 saved data; live checks bounded (6s per store/source, parallel,
 same-day cache labelled "cached today", explicit buttons force
 refresh). Prices are never invented — every saved price has a

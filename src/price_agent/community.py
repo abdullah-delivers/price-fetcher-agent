@@ -221,6 +221,11 @@ def seller_aliases(part) -> list[str]:
         aliases.append(f"{model} graphic card")
     elif part.category == "cpu":
         aliases.append(f"{short} processor")
+    elif part.category == "motherboard":
+        # Sellers: "A320 motherboard", "Gigabyte A320M", "B450M DS3H".
+        chip = short.split()[0]
+        aliases.append(f"Gigabyte {chip}M motherboard")
+        aliases.append(f"{chip}M motherboard")
     # Dedupe, keep order.
     seen, out = set(), []
     for alias in aliases:

@@ -144,6 +144,58 @@ _STARTER_MOTHERBOARD = (
 )
 
 
+# v20: motherboard chipsets users actually buy in Pakistan
+# (Muhammad screenshot: "price of 5 2600 with a320 gigabyte" —
+# A320 was not in the catalog at all, so the agent invented the
+# part_id 'gigabyte-a320m' and died). Chipset-level parts, brand
+# optional: Gigabyte/MSI/ASUS/ASRock are aliases on the offer,
+# the chipset is the comparison unit (like H81).
+_CHIPSETS = (
+    # chip, platform, socket, conditions
+    ("A320", "AMD", "AM4", ("used", "new")),
+    ("B350", "AMD", "AM4", ("used",)),
+    ("B450", "AMD", "AM4", ("used", "new")),
+    ("B550", "AMD", "AM4", ("new", "used")),
+    ("X470", "AMD", "AM4", ("used",)),
+    ("X570", "AMD", "AM4", ("new", "used")),
+    ("H110", "Intel", "LGA1151", ("used",)),
+    ("H310", "Intel", "LGA1151", ("used", "new")),
+    ("B360", "Intel", "LGA1151", ("used",)),
+    ("B460", "Intel", "LGA1200", ("used", "new")),
+    ("B560", "Intel", "LGA1200", ("new", "used")),
+    ("H510", "Intel", "LGA1200", ("new", "used")),
+    ("H610", "Intel", "LGA1700", ("new", "used")),
+    ("B660", "Intel", "LGA1700", ("new", "used")),
+)
+_ALL_CHIP_TOKENS = tuple(c[0].lower() for c in _CHIPSETS) + (
+    "h81", "b85", "h87", "z87", "h97", "z97", "b75", "h61",
+    "a520", "b650", "x670", "z690", "z790", "h670", "b760")
+
+
+def _board(chip, platform, socket, conditions):
+    token = chip.lower()
+    return Part(
+        id=f"{token}-motherboard",
+        name=f"{platform} {chip} motherboard ({socket})",
+        category="motherboard",
+        mandatory=((token,),),
+        forbidden=tuple(t for t in _ALL_CHIP_TOKENS if t != token)
+        + ("laptop", "mobile"),
+        expected_conditions=conditions,
+        search_queries=(
+            f"{chip} motherboard price in Pakistan",
+            f"Gigabyte {chip}M motherboard Pakistan",
+            f"MSI ASUS ASRock {chip} motherboard Pakistan",
+        ),
+        notes=(f"Chipset-level comparison ({socket}); Gigabyte/MSI/"
+               "ASUS/ASRock brand + exact model kept on each offer."),
+    )
+
+
+_MOTHERBOARDS = _STARTER_MOTHERBOARD + tuple(
+    _board(*c) for c in _CHIPSETS)
+
+
 # ---------------------------------------------------------------- GPUs
 
 _GPU_FORBIDDEN = ("laptop", "mobile", "maxq", "miningonly", "cmpcard", "nooutputs")
@@ -867,7 +919,7 @@ _CONSOLES = (
 
 CATALOG: tuple[Part, ...] = (
     *_STARTER_CPUS,
-    *_STARTER_MOTHERBOARD,
+    *_MOTHERBOARDS,
     *_GPUS,
     *_RAM,
     *_COOLERS,

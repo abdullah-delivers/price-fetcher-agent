@@ -74,12 +74,12 @@ class TestUI(unittest.TestCase):
                       "Import a", "Price", "alert"):
             self.assertIn(label, page)
 
-    def test_parts_count_183(self):
+    def test_parts_count_197(self):
         status, body = self._get("/api/parts")
         self.assertEqual(status, 200)
         data = json.loads(body)
-        self.assertEqual(data["count"], 183)
-        self.assertEqual(len(data["parts"]), 183)
+        self.assertEqual(data["count"], 197)
+        self.assertEqual(len(data["parts"]), 197)
         ids = {p["id"] for p in data["parts"]}
         self.assertIn("rx-580-8gb", ids)
         self.assertIn("console-ps5-disc", ids)
@@ -103,7 +103,7 @@ class TestUI(unittest.TestCase):
         data = json.loads(body)
         self.assertIs(data["openrouter_key_set"], True)
         self.assertIsInstance(data["exa_key_set"], bool)
-        self.assertEqual(data["part_count"], 183)
+        self.assertEqual(data["part_count"], 197)
 
     def test_verdict_no_data_is_honest_empty(self):
         status, body = self._get("/api/verdict?part_id=ryzen-5-2600x")

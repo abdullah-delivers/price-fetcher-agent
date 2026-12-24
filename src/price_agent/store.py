@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS sweep_cache (
     created_at TEXT NOT NULL,
     PRIMARY KEY (part_id, kind, day)
 );
+CREATE TABLE IF NOT EXISTS custom_parts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    phrase TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS verdicts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     part_id TEXT NOT NULL,
@@ -158,6 +164,32 @@ class PriceStore:
             (part.id, part.name, part.category),
         )
         self.conn.commit()
+
+    def upsert_custom_part(self, part_id: str, phrase: str) -> None:
+        """Open-world custom part (v20): repeat questions fast,
+        history builds, picker shows it under Custom."""
+        self.conn.execute(
+            "INSERT INTO custom_parts (id, name, phrase, created_at) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+            "name=excluded.name, phrase=excluded.phrase",
+            (part_id, phrase, phrase, _now()))
+        self.conn.execute(
+            "INSERT INTO parts (id, name, category) VALUES (?, ?, 'custom') "
+            "ON CONFLICT(id) DO UPDATE SET name=excluded.name, "
+            "category='custom'", (part_id, phrase))
+        self.conn.commit()
+
+    def custom_parts(self) -> list[dict]:
+        try:
+            rows = self.conn.execute(
+                "SELECT id, name, phrase FROM custom_parts "
+                "ORDER BY created_at").fetchall()
+        except Exception:
+            return []
+        return [{"id": r["id"], "name": r["name"],
+                 "category": "custom",
+                 "expected_conditions": ["used", "new"]}
+                for r in rows]
 
     def seed_catalog(self) -> int:
         for part in CATALOG:

@@ -45,14 +45,20 @@ in your local `.env` and are never shown.
   GTX 1050 Ti, RX 570/580, Ryzen 5 2600/2600X, RAM, PSU, monitor,
   mouse, RTX 5060 Ti) across stores + community, then shows a
   completion card with a price graph — and Geralt. Click him.
-- **Component picker** — search all **183 parts** (CPUs, GPUs, RAM,
+- **Component picker** — search all **197 parts** (CPUs, GPUs, RAM,
   boards, PSUs, monitors, peripherals, consoles). The summary shows
   median bars per bucket and the **community cheapest** price.
 - **View details** — opens a separate window with full verdicts,
   offers with links, price distribution and history chart.
 - **Ask Agent** — e.g. *"what the price of the 2600 x amd"*,
-  *"xbox prices"* or *"tell me about RX 6800xt"*. Simple and
-  family questions answer instantly with a variant table + graph.
+  *"xbox prices"*, *"price of 5 2600 with a320 gigabyte"*
+  (bundle total) or *"tell me about RX 6800xt"*. Simple, family
+  and bundle questions answer instantly with a table + graph.
+  **Random component not in the catalog?** Ask anyway — e.g.
+  *"price of Logitech G29 steering wheel"* — the agent checks
+  stores + Reddit/OLX/Daraz + indexed search live, shows verbatim
+  listings with lowest/median/range (variant not verified), and
+  saves it as a custom part under Custom in the picker.
   Rows with 1–2 saved offers show their real range (low
   confidence / single offer) instead of a dash — a verdict needs
   3+ offers in the same bucket — and **Check** / **Check all
@@ -73,7 +79,8 @@ buckets are **never mixed** — each gets its own median and verdict
 
 ## Features
 
-- 183-part catalog with exact-match rules (VRAM, Ti/Super/XT,
+- 197-part catalog (incl. A320–B660 motherboards) with exact-match
+  rules (VRAM, Ti/Super/XT,
   wattage, size/Hz variants never confused)
 - Facebook-first community search (Marketplace + public groups,
   Lahore/Karachi/Islamabad), then OLX/Daraz/Reddit/Instagram

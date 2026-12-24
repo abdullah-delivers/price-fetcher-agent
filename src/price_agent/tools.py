@@ -18,6 +18,7 @@ argument in plain Python and decides everything that matters:
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -181,6 +182,43 @@ _OG_TITLE_RE = re.compile(
     r'<meta[^>]+property=["\']og:title["\'][^>]*content=["\']([^"\']+)["\']',
     re.IGNORECASE,
 )
+
+
+def suggest_parts(part_id: str, limit: int = 5) -> list[dict]:
+    """Closest catalog parts for an unknown part_id (v20).
+
+    The LLM invented 'gigabyte-a320m' and every tool dead-ended
+    with "unknown part_id". Now the error carries fuzzy
+    suggestions (token overlap + difflib on id/name) so the model
+    — and Muhammad — can pick the real part, e.g. a320-motherboard.
+    """
+    needle = compact(str(part_id or ""))
+    tokens = {t for t in re.split(r"[^a-z0-9]+", str(part_id).lower())
+              if len(t) >= 3}
+    scored = []
+    for part in CATALOG:
+        hay = compact(part.id) + compact(part.name)
+        score = difflib.SequenceMatcher(
+            None, needle, compact(part.id)).ratio()
+        score += 0.35 * sum(1 for t in tokens if t in hay)
+        # Chipset/model token exact hit is decisive (a320, b450...).
+        if any(t in compact(part.id) for t in tokens if any(
+                ch.isdigit() for ch in t)):
+            score += 0.6
+        scored.append((score, part))
+    scored.sort(key=lambda x: -x[0])
+    return [{"part_id": part.id, "name": part.name}
+            for score, part in scored[:limit] if score > 0.25]
+
+
+def _unknown_part(part_id) -> dict:
+    suggestions = suggest_parts(str(part_id))
+    hint = ("; closest catalog parts: " + ", ".join(
+        f"{s['part_id']} ({s['name']})" for s in suggestions)
+        if suggestions else "")
+    return {"error": f"unknown part_id {part_id!r}{hint}. "
+                     "Retry with one of these exact part_ids.",
+            "suggestions": suggestions}
 
 
 def _err(message: str) -> dict:
@@ -445,7 +483,7 @@ class AgentTools:
         try:
             part = get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         if condition not in CONDITIONS:
             return _err(f"condition must be one of {CONDITIONS}")
         if source not in SOURCES:
@@ -482,7 +520,7 @@ class AgentTools:
             try:
                 part = get_part(part_id)
             except KeyError:
-                return _err(f"unknown part_id {part_id!r}")
+                return _unknown_part(part_id)
             result = match_title(title, part)
             return {"part_id": part_id, "matched": result.matched,
                     "reason": result.reason}
@@ -685,7 +723,7 @@ class AgentTools:
         try:
             part = get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         queries = public_queries(part)
         labels = []
         for spec in queries:
@@ -933,7 +971,7 @@ class AgentTools:
         try:
             get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         rows = self.store.history_for(part_id)[-max(1, int(limit)):]
         return {"part_id": part_id, "points": [
             {"store": clean_seller_label(r["store"], r["source"]),
@@ -947,7 +985,7 @@ class AgentTools:
         try:
             get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         pool = offers if offers is not None else self.store.latest_offers(part_id)
         buckets = sorted({(o.condition, source_bucket(o.source)) for o in pool})
         verdicts = []
@@ -987,7 +1025,7 @@ class AgentTools:
         try:
             get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         path = generate_chart(
             self.store, part_id, out or f"data/chart-{part_id}.html")
         return {"chart_path": str(path)}
@@ -997,7 +1035,7 @@ class AgentTools:
         try:
             get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         if condition and condition not in CONDITIONS:
             return _err(f"condition must be one of {CONDITIONS} or empty")
         try:
@@ -1043,7 +1081,7 @@ class AgentTools:
         try:
             part = get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         from datetime import date as _date
         day = _date.today().isoformat()
         cached = None if force else self.store.cache_get(
@@ -1162,13 +1200,13 @@ class AgentTools:
         Dry-run stays the dated seed snapshot. Live: known seed
         product pages re-fetched, then every registered store's
         search page queried (store_search_sweep, cached per day),
-        so any of the 183 parts gets store coverage, not only the
+        so any of the 197 parts gets store coverage, not only the
         14 basics with seed URLs.
         """
         try:
             part = get_part(part_id)
         except KeyError:
-            return _err(f"unknown part_id {part_id!r}")
+            return _unknown_part(part_id)
         rows = seed_for(part_id, self.seed_path)[:max(1, int(limit))]
         offers: list[Offer] = []
         failures: list[dict] = []
