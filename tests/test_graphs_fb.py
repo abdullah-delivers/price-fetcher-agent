@@ -29,13 +29,14 @@ class TestFacebookQueries(unittest.TestCase):
         queries = public_queries(get_part("rx-580-8gb"))
         self.assertLessEqual(len(queries), MAX_PUBLIC_QUERIES)
         text = " ".join(q["query"] for q in queries)
-        self.assertIn("site:facebook.com/marketplace", text)
-        self.assertIn("site:facebook.com/groups", text)
+        self.assertIn("facebook marketplace RX580", text)
+        self.assertIn("site:reddit.com/r/PakGamers WTS", text)
+        self.assertNotIn('"AMD Radeon RX 580 8GB"', text)
         self.assertIn("Lahore", text)
         self.assertIn("Karachi", text)
         fb = [q for q in queries if q["domain"] == "facebook.com"]
         self.assertTrue(all(q["source_tag"] == "community-fb" for q in fb))
-        self.assertGreaterEqual(len(fb), 4)
+        self.assertEqual(len(fb), 3)
 
     def test_source_tagging(self):
         self.assertEqual(source_tag_for("facebook.com"), "community-fb")

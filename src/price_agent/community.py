@@ -186,42 +186,101 @@ def is_stale(posted: date | None, today: date | None = None) -> bool:
 MAX_PUBLIC_QUERIES = 8  # quota guard: Exa searches per part check
 
 
+def seller_aliases(part) -> list[str]:
+    """How Pakistani sellers actually write the part (v17).
+
+    Catalog names ("AMD Radeon RX 580 8GB") are NOT how FB/OLX
+    sellers write listings ("RX580 8GB graphic card", "580 8gb").
+    Quoting the full catalog name in a site: query (v13-v16)
+    returned almost nothing indexed — that was a real cause of
+    zero Facebook prices. Aliases: short name, compact model,
+    bare model + category word.
+    """
+    paren = re.search(r"\(([^)]+)\)", part.name)
+    name = re.sub(r"\s*\([^)]*\)", "", part.name).strip()
+    short = name
+    for prefix in ("NVIDIA GeForce ", "AMD Radeon ", "AMD ",
+                   "Intel Core ", "Intel "):
+        if short.startswith(prefix):
+            short = short[len(prefix):]
+            break
+    short = short.replace(" (any brand)", "").strip()
+    aliases = [short]
+    if paren and part.category == "console":
+        aliases.insert(0, paren.group(1).strip())
+    # Compact model: RX 580 -> RX580, GTX 1050 Ti -> GTX1050Ti,
+    # Ryzen 5 2600X stays spaced (sellers space it), i5-4590 -> i5 4590.
+    compact = re.sub(r"^(RX|GTX|RTX)\s+", r"\1", short)
+    compact = re.sub(r"\s+(Ti|XT|XTX|GRE|Super)\b", r"\1", compact)
+    compact = compact.replace("i5-", "i5 ").replace("i7-", "i7 ")
+    if compact != short:
+        aliases.append(compact)
+    # Bare model for GPUs: "580 8GB graphic card" (sellers drop RX).
+    if part.category == "gpu" and part.vram_gb:
+        model = re.sub(r"^(RX|GTX|RTX)\s*", "", short)
+        aliases.append(f"{model} graphic card")
+    elif part.category == "cpu":
+        aliases.append(f"{short} processor")
+    # Dedupe, keep order.
+    seen, out = set(), []
+    for alias in aliases:
+        if alias and alias.lower() not in seen:
+            seen.add(alias.lower()); out.append(alias)
+    return out
+
+
 def public_queries(part) -> list[dict]:
-    """Site-restricted queries for publicly indexed community posts.
+    """Queries for publicly indexed community posts (v17 redesign).
 
     Only public pages a search engine already indexed — private
-    groups/Marketplace/WhatsApp never appear here and are never
-    scraped. Facebook/Instagram queries can only surface public
-    posts/listings. v13: Facebook coverage strengthened (Marketplace,
-    groups, city variants) because Muhammad found cheaper deals
-    there than Daraz — still public-indexed snippets only, bounded
-    to MAX_PUBLIC_QUERIES Exa searches per part.
+    groups/Marketplace login wall never appear here and are never
+    scraped. Fixes vs v13-v16 (zero FB yield):
+    - NO site: operators and NO quoted full catalog name: Exa is
+      semantic search; includeDomains already restricts the domain,
+      and site:/quotes polluted the query so FB returned ~nothing.
+    - Seller-style aliases (RX580, 580 8GB graphic card) + city and
+      "for sale" terms sellers actually use.
+    - Facebook queries ask for more results (10) within the same
+      8-query quota guard; other sources 5.
     """
-    name = part.name
+    aliases = seller_aliases(part)
+    short = aliases[0]
+    compact = aliases[1] if len(aliases) > 1 else short
+    bare = aliases[-1]
     fb_note = ("PUBLIC indexed FB posts/listings only — private "
                "groups/Marketplace login wall are paste-import")
     specs = [
-        (f'site:facebook.com/marketplace "{name}" Rs Pakistan',
-         "facebook.com", "community-fb", fb_note),
-        (f'site:facebook.com/groups "{name}" "for sale" Rs',
-         "facebook.com", "community-fb", fb_note),
-        (f'site:facebook.com "{name}" price Lahore',
-         "facebook.com", "community-fb", fb_note),
-        (f'site:facebook.com "{name}" price Karachi OR Islamabad',
-         "facebook.com", "community-fb", fb_note),
-        (f'site:olx.com.pk "{name}" price Pakistan',
-         "olx.com.pk", "community-olx", "public indexed pages only"),
-        (f'site:daraz.pk "{name}" price Pakistan',
-         "daraz.pk", "community-daraz", "public indexed pages only"),
-        (f'site:reddit.com "{name}" price Pakistan',
-         "reddit.com", "community-reddit", "public indexed pages only"),
-        (f'site:instagram.com "{name}" price Pakistan',
+        (f"facebook marketplace {compact} Lahore Karachi price",
+         "facebook.com", "community-fb", fb_note, 10, "Facebook"),
+        (f"{short} for sale Pakistan price",
+         "facebook.com", "community-fb", fb_note, 10, "Facebook"),
+        (f"{bare} for sale Lahore Pakistan",
+         "facebook.com", "community-fb", fb_note, 10, "Facebook"),
+        # Reddit (v17, Muhammad: r/PakGamers WTS posts gave zero):
+        # v16 query was quoted full catalog name + site:reddit.com —
+        # sellers title posts "[WTS] RX580 8GB - PKR 24,500 (Lahore)".
+        (f"site:reddit.com/r/PakGamers WTS {short} price",
+         "reddit.com", "community-reddit",
+         "public indexed WTS posts only", 10, "Reddit"),
+        (f"r/PakGamers selling {compact} Lahore Karachi PKR",
+         "reddit.com", "community-reddit",
+         "public indexed WTS posts only", 10, "Reddit"),
+        (f"{short} for sale price Pakistan",
+         "olx.com.pk", "community-olx",
+         "public indexed pages only", 5, "OLX"),
+        (f"{short} price Pakistan",
+         "daraz.pk", "community-daraz",
+         "public indexed pages only", 5, "Daraz"),
+        (f"{short} for sale Pakistan price",
          "instagram.com", "community-insta",
-         "PUBLIC posts only — private accounts are paste-import"),
+         "PUBLIC posts only — private accounts are paste-import",
+         5, "Instagram"),
     ]
     assert len(specs) <= MAX_PUBLIC_QUERIES
     return [{"query": query, "domain": domain, "source_tag": tag,
-             "note": note} for query, domain, tag, note in specs]
+             "note": note, "max_results": max_results,
+             "source_label": label}
+            for query, domain, tag, note, max_results, label in specs]
 
 
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}

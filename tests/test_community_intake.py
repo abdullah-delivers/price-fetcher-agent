@@ -193,14 +193,14 @@ class TestPublicSweep(unittest.TestCase):
             result = tools.check_community_posts("rx-580-8gb")
         self.assertIn("EXA_API_KEY", result["error"])
         queries = result["queries_would_run"]
-        # v13: Facebook-first, 8 bounded queries (4 FB + OLX/Daraz/
-        # Reddit/Insta).
+        # v17: seller-style queries, 8 bounded (3 FB + 2 Reddit
+        # r/PakGamers WTS + OLX/Daraz/Insta), no quoted catalog name.
         self.assertEqual([q["domain"] for q in queries],
-                         ["facebook.com"] * 4 +
-                         ["olx.com.pk", "daraz.pk", "reddit.com",
-                          "instagram.com"])
-        self.assertIn("site:facebook.com/marketplace",
+                         ["facebook.com"] * 3 + ["reddit.com"] * 2 +
+                         ["olx.com.pk", "daraz.pk", "instagram.com"])
+        self.assertIn("facebook marketplace RX580",
                       queries[0]["query"])
+        self.assertIn("diagnostics", result)
         self.assertIn("paste-import", result["paste_import_always"])
 
     def test_snippet_saved_only_verbatim_exact_match(self):
@@ -233,7 +233,7 @@ class TestPublicSweep(unittest.TestCase):
         self.assertEqual(saved["offer"]["source"], "community-olx")
         reasons = " ".join(r.get("reason", "") for r in result["rejected"])
         self.assertIn("no exact match", reasons)      # 4GB rejected
-        self.assertIn("no verbatim Rs price", reasons)  # DM-price rejected
+        self.assertIn("no verbatim price", reasons)  # DM-price rejected
 
     def test_public_queries_cover_platforms(self):
         queries = public_queries(get_part("console-ps5-disc"))

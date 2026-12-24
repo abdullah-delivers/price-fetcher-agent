@@ -69,7 +69,7 @@ class TestUI(unittest.TestCase):
         for label in ("Ask Agent (full market check)",
                       "Sweep Stores (live)",
                       "Sweep Snapshot (dry-run)",
-                      "Check Community (OLX/Daraz/Reddit)",
+                      "Check Community (Facebook/Reddit/OLX/Daraz)",
                       "Refresh Summary", "View details",
                       "Import a", "Price", "alert"):
             self.assertIn(label, page)

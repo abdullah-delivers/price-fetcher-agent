@@ -734,6 +734,11 @@ button.cancel-btn{background:transparent;color:#ffb3b3;border:2px solid var(--re
 button.cancel-btn:hover:not(:disabled){background:var(--red);color:#fff}
 button.cancel-btn:disabled{opacity:.45;cursor:wait}
 #statusLine{min-height:22px;color:var(--yellow-soft);font-size:14px;margin:6px 0}
+.community-diag{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:8px 0;background:rgba(255,210,31,.04)}
+.community-diag h3{margin:2px 0 6px;font-size:15px}
+.community-diag .diag-note{color:var(--yellow-soft);font-size:13.5px;margin:6px 0}
+.community-diag .diag-reasons{color:var(--muted);font-size:13px;margin:6px 0}
+.community-diag button{margin-top:4px}
 .spinner{display:inline-block;width:15px;height:15px;vertical-align:-2px;
   border:3px solid var(--line);border-top-color:var(--yellow);
   border-radius:50%;animation:spin .8s linear infinite;margin-right:8px}
@@ -1167,11 +1172,12 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
         <button class="action yellow" id="btnAgent">Ask Agent (full market check)</button>
         <button class="action" id="btnSweepLive">Sweep Stores (live)</button>
         <button class="action" id="btnSweepDry">Sweep Snapshot (dry-run)</button>
-        <button class="action" id="btnCommunity">Check Community (OLX/Daraz/Reddit)</button>
+        <button class="action" id="btnCommunity">Check Community (Facebook/Reddit/OLX/Daraz)</button>
         <button class="action ghost" id="btnRefresh">Refresh Summary</button>
         <button class="action yellow" id="btnViewDetails">View details</button>
       </div>
       <div id="statusLine" role="status"></div>
+      <div id="communityDiag" aria-label="Community search diagnostics"></div>
       <div id="partSummary" aria-label="Price summary"></div>
     </section>
 
@@ -1894,6 +1900,11 @@ async function runStarterPack() {
               error: comm.error});
           } else {
             savedOffers += (comm.saved || []).length;
+            const cd = comm.diagnostics || {};
+            if (cd.facebook || cd.reddit)
+              rowNotes.push("FB " + ((cd.facebook || {}).saved || 0) +
+                " saved, Reddit " + ((cd.reddit || {}).saved || 0) +
+                " saved");
           }
         } catch (e) {
           communityFailed = true;
@@ -2425,16 +2436,59 @@ $("btnSweepDry").addEventListener("click", () => {
     await refreshPart();
   });
 });
+
+function renderCommunityDiag(data) {
+  const box = $("communityDiag");
+  const d = data && data.diagnostics;
+  if (!box) return;
+  if (!d) { box.innerHTML = ""; return; }
+  const rows = Object.values(d.per_source || {}).map(r =>
+    "<tr><td>" + esc(r.label) + "</td><td class=\"num\">" + r.queries +
+    "</td><td class=\"num\">" + r.found + "</td><td class=\"num\">" +
+    r.saved + "</td><td class=\"num\">" + r.rejected +
+    "</td><td class=\"num\">" + r.errors + "</td></tr>").join("");
+  const reasonLabels = {no_price: "no price in snippet",
+    mismatch: "didn't match part", whole_pc: "whole-PC listing",
+    absurd_price: "absurd price rejected",
+    already_saved: "already saved", search_error: "search error"};
+  const reasons = Object.entries(d.rejection_reasons || {})
+    .map(([k, v]) => esc(reasonLabels[k] || k) + " ×" + v).join(" · ");
+  const notes = [d.facebook && d.facebook.note,
+                 d.reddit && d.reddit.note].filter(Boolean)
+    .map(n => '<p class="diag-note">' + esc(n) + "</p>").join("");
+  box.innerHTML = '<div class="community-diag">' +
+    "<h3>Community search — per source</h3>" +
+    '<div class="table-wrap"><table><tr><th>Source</th>' +
+    '<th class="num">Queries</th><th class="num">Found</th>' +
+    '<th class="num">Saved</th><th class="num">Rejected</th>' +
+    '<th class="num">Errors</th></tr>' + rows + "</table></div>" +
+    notes +
+    (reasons ? '<p class="diag-reasons">Rejected: ' + reasons +
+      "</p>" : "") +
+    '<button type="button" class="action ghost" id="btnPastePost">' +
+    "Paste a Facebook/Reddit post instead</button></div>";
+  const paste = $("btnPastePost");
+  if (paste) paste.addEventListener("click", () => {
+    openTab("import");
+    const el = $("postText");
+    if (el) { el.scrollIntoView({behavior: "smooth"}); el.focus(); }
+  });
+}
 $("btnCommunity").addEventListener("click", () => {
   if (!needPart()) return;
-  runAction("Searching public OLX / Daraz / Reddit / FB / Insta listings…",
+  runAction("Searching Facebook / Reddit r/PakGamers / OLX / Daraz listings…",
     async () => {
       const data = await postJson("/api/check-community",
         {part_id: selected.id});
+      renderCommunityDiag(data);
+      const d = data.diagnostics || {};
+      const fb = d.facebook || {}, rd = d.reddit || {};
       if (data.error) setStatus(data.error);
       else setStatus("Community check done: saved " +
-        ((data.saved || []).length) + " new asking price(s), rejected " +
-        ((data.rejected || []).length) + " (no verbatim price / no exact match).");
+        ((data.saved || []).length) + " price(s) — Facebook " +
+        (fb.saved || 0) + "/" + (fb.found || 0) + " found, Reddit " +
+        (rd.saved || 0) + "/" + (rd.found || 0) + " found. " +
+        "Per-source breakdown below.");
       toast(data.skipped ? "Community search skipped — Free mode. Paste-import still works."
         : (data.error || "Community check done."),
         !!data.error && !data.skipped);

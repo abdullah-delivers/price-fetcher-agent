@@ -39,7 +39,7 @@ from .chart import generate_chart
 from .config import optional_key
 from .discovery import RETAILER_DOMAINS
 from .extract import extract_price
-from .match import match_against_catalog, match_title
+from .match import compact, match_against_catalog, match_title, stated_vram_gb
 from .proxy import ProxyError, proxy_configured, search_via, search_via_proxy
 from .pricing import (
     CONDITIONS, MAX_PLAUSIBLE_PKR, MIN_PLAUSIBLE_PKR, SOURCES, Offer,
@@ -57,18 +57,38 @@ _CITIES = (
     "Multan", "Peshawar", "Quetta", "Hyderabad", "Gujranwala",
     "Sialkot", "Bahawalpur", "Rahim Yar Khan", "Sargodha", "Abbottabad",
 )
-# Candidate price mentions. The regex only finds candidates; every
-# candidate is strictly validated by _parse_price_token below, because
+# Candidate price mentions. Regexes only find candidates; every
+# candidate is strictly validated by _parse_price_token, because
 # snippets also contain phone numbers, ad ids and concatenated digits
 # that must never become a price (Rs 1,116,201,158 bug, 24 Dec 2026).
-# Lookarounds reject a number glued to another digit/comma group.
-_PRICE_RE = re.compile(
-    r"(?<![0-9,])(?:rs\.?|pkr|price[:\s]*)\s*"
-    r"([0-9][0-9,]*[0-9]|[0-9])\s*(k(?![a-z]))?(?![0-9])(?!,[0-9])"
-    r"|(?<![0-9,])([0-9][0-9,]*[0-9]|[0-9])\s*(k(?![a-z]))?\s*"
-    r"(?:rs\.?|pkr|/-)(?![0-9])",
-    re.IGNORECASE,
+# v17: Facebook sellers write "25k", "24.5k", "Rs:25000",
+# "demand 25,000", "@ 25000", "2.5 lakh", bare "25,000" — v16
+# rejected all of those, a real cause of zero FB prices.
+_TOKEN = r"([0-9]+(?:\.[0-9]+)?|[0-9][0-9,]*[0-9])"
+_PRICE_PATTERNS = (
+    # Currency first: Rs 25,000 / PKR25,000 / Rs:25000 / 25,000 PKR / 25000/-
+    re.compile(
+        r"(?<![0-9,])(?:rs\.?|pkr)\s*[:\-]?\s*" + _TOKEN +
+        r"\s*(k(?![a-z]))?(?![0-9])(?!,[0-9])"
+        r"|(?<![0-9,])" + _TOKEN +
+        r"\s*(k(?![a-z]))?\s*(?:rs\.?|pkr|/-)(?![0-9])",
+        re.IGNORECASE),
+    # Lakh: 2.5 lakh / Rs 2 lakh (high-end GPUs, consoles)
+    re.compile(r"(?<![0-9.])([0-9]+(?:\.[0-9]+)?)\s*(?:lakh|lac)\b",
+               re.IGNORECASE),
+    # Keyword price: demand/final/price/@/selling for 25,000
+    re.compile(
+        r"\b(?:demand|final|asking|rate|selling(?:\s+for)?|price)"
+        r"\s*(?:is\s*)?[:\-]?\s*" + _TOKEN +
+        r"\s*(k(?![a-z]))?(?![0-9])(?!,[0-9])"
+        r"|@\s*" + _TOKEN + r"\s*(k(?![a-z]))?(?![0-9])(?!,[0-9])",
+        re.IGNORECASE),
+    # Bare k: "25k only" (>=10k only, so 4K monitors never parse)
+    re.compile(r"(?<![0-9.,])([0-9]{1,3}(?:\.[0-9]+)?)\s*k(?![a-z])",
+               re.IGNORECASE),
 )
+_BARE_COMMA_RE = re.compile(
+    r"(?<![0-9,])([0-9]{1,3}(?:,[0-9]{3})+)(?![0-9])(?!,[0-9])")
 
 
 def _parse_price_token(token: str, k_suffix: str | None) -> float | None:
@@ -76,16 +96,19 @@ def _parse_price_token(token: str, k_suffix: str | None) -> float | None:
 
     Plain: 3-7 digits. Comma-grouped: 1-3 digits then 3-digit groups,
     total digits <= 7 (so 1,116,201,158 is rejected, 26,500 is fine).
-    "k" suffix only when the number itself is <= 999 (26k, 999k).
+    "k" suffix: number <= 999, decimals allowed (24.5k = 24,500).
     Final price must sit in the plausibility window.
     """
     if k_suffix:
-        if "," in token or not token.isdigit() or len(token) > 3:
+        if "," in token:
             return None
-        value = int(token)
-        if value > 999:
+        try:
+            value = float(token)
+        except ValueError:
             return None
-        price = float(value * 1000)
+        if value > 999 or value <= 0:
+            return None
+        price = float(round(value * 1000))
     elif "," in token:
         if not re.fullmatch(r"[0-9]{1,3}(,[0-9]{3})+", token):
             return None
@@ -93,6 +116,8 @@ def _parse_price_token(token: str, k_suffix: str | None) -> float | None:
         if len(digits) > 7:
             return None
         price = float(digits)
+    elif "." in token:
+        return None  # decimal without k/lakh is not a PKR price
     else:
         if not token.isdigit() or not 3 <= len(token) <= 7:
             return None
@@ -100,22 +125,43 @@ def _parse_price_token(token: str, k_suffix: str | None) -> float | None:
     return price if plausible_price(price) else None
 
 
-def find_price(text: str) -> tuple[float | None, bool]:
-    """First valid verbatim price in text.
+def find_price(text: str, allow_bare: bool = False) -> tuple[float | None, bool]:
+    """First valid verbatim price in text (priority patterns).
 
-    Returns (price, saw_absurd): saw_absurd is True when a price-like
-    candidate existed but was rejected as implausible (8+ digits,
-    phone-like, bad comma grouping, outside Rs 100–1,000,000), so
-    callers can say exactly why nothing was saved.
+    Returns (price, saw_absurd). allow_bare (community sweep /
+    paste-import only): a bare comma-grouped number like "25,000"
+    counts, because FB Marketplace snippets often carry the price
+    with no currency word — still comma-grouped + plausibility
+    validated, never a bare phone/ad-id digit string.
     """
     saw_absurd = False
-    for match in _PRICE_RE.finditer(text):
-        token = match.group(1) or match.group(3)
-        k_suffix = match.group(2) or match.group(4)
-        price = _parse_price_token(token, k_suffix)
-        if price is not None:
-            return price, saw_absurd
-        saw_absurd = True
+    for index, pattern in enumerate(_PRICE_PATTERNS):
+        for match in pattern.finditer(text):
+            groups = [g for g in match.groups() if g is not None]
+            if index == 1:  # lakh
+                try:
+                    price = float(round(float(groups[0]) * 100_000))
+                except (ValueError, IndexError):
+                    continue
+                if plausible_price(price):
+                    return price, saw_absurd
+                saw_absurd = True
+                continue
+            token = groups[0] if groups else ""
+            k_suffix = "k" if any(g.lower() == "k" for g in groups[1:]) \
+                else ("k" if index == 3 else None)
+            if index == 3 and float(token) < 10:
+                continue  # 4K/8K resolution, not a price
+            price = _parse_price_token(token, k_suffix)
+            if price is not None:
+                return price, saw_absurd
+            saw_absurd = True
+    if allow_bare:
+        for match in _BARE_COMMA_RE.finditer(text):
+            price = _parse_price_token(match.group(1), None)
+            if price is not None and price >= 1000:
+                return price, saw_absurd
+            saw_absurd = True
     return None, saw_absurd
 
 
@@ -163,6 +209,53 @@ def whole_pc_reason(text: str) -> str | None:
 
 def _offer_dict(offer: Offer) -> dict:
     return asdict(offer)
+
+
+
+def community_match(text: str, part) -> tuple[bool, str]:
+    """Match a community snippet to the part (v17, sweep/import only).
+
+    Store-page extraction stays strict (match_title). Community
+    sellers write bare models ("580 8gb graphic card") and omit VRAM
+    when the model has only one VRAM variant — accept those two
+    unambiguous cases, never guess a variant:
+    - bare GPU model + exact stated VRAM + graphic-card context
+    - exact model, VRAM unstated, catalog has ONE VRAM variant
+    Forbidden variants / faulty / whole-PC still reject.
+    """
+    match = match_title(text, part)
+    if match.matched:
+        return True, match.reason
+    if match.reason.startswith("rejected"):
+        return False, match.reason
+    if part.category != "gpu" or not part.vram_gb:
+        return False, match.reason
+    lower = text.lower()
+    vram = stated_vram_gb(text)
+    if vram is not None and vram != part.vram_gb:
+        return False, match.reason
+    # Exact model present but VRAM unstated + single-variant family.
+    exact_model = any(token in compact(text)
+                      for token in part.mandatory[0])
+    if exact_model and vram is None:
+        variants = {q.vram_gb for q in CATALOG
+                    if q.category == "gpu" and q.vram_gb
+                    and set(q.mandatory[0]) & set(part.mandatory[0])}
+        if variants == {part.vram_gb}:
+            return True, (f"exact model, VRAM inferred: only "
+                          f"{part.vram_gb}GB variant exists")
+        return False, match.reason
+    # Bare model: strip brand letters from mandatory token.
+    if vram == part.vram_gb and re.search(
+            r"\b(graphic|graphics|gpu|card|vram)\b", lower):
+        for token in part.mandatory[0]:
+            core = re.sub(r"^(rx|gtx|rtx|radeon)", "", token)
+            core_re = re.sub(r"(ti|xt|xtx|gre|super)$",
+                             lambda m: r"\s*" + m.group(1), core)
+            if re.search(r"(?<![0-9])" + core_re + r"(?![0-9])", lower):
+                return True, (f"bare model {core} + {vram}GB + "
+                              "graphic-card context")
+    return False, match.reason
 
 
 class AgentTools:
@@ -295,7 +388,7 @@ class AgentTools:
                             # proxy worker: snippet/published_date.
                             "snippet": (item.get("text")
                                         or item.get("snippet")
-                                        or "")[:500],
+                                        or "")[:1000],
                             "published_date": item.get("publishedDate")
                             or item.get("published_date", "")})
         return {"results": results, "via": via}
@@ -411,7 +504,7 @@ class AgentTools:
         whole_pc = whole_pc_reason(body)
         if whole_pc:
             return _err(f"looks like a {whole_pc}")
-        price, saw_absurd = find_price(body)
+        price, saw_absurd = find_price(body, allow_bare=True)
         if price is None:
             return _err(_ABSURD_PRICE_REASON if saw_absurd else
                         "no Rs price found in post text — not guessed")
@@ -462,25 +555,61 @@ class AgentTools:
             "note": "Private FB/Insta/WhatsApp groups are paste-import "
                     "only — never scraped, his accounts never automated."}
 
-    def check_community_posts(self, part_id: str, max_results: int = 5,
+    def check_community_posts(self, part_id: str, max_results: int = 10,
                               save: bool = True) -> dict:
-        """Public-indexed community sweep for one part.
+        """Public-indexed community sweep for one part (v17).
 
-        Search-API (Exa) site-restricted queries over publicly indexed
-        OLX/Daraz/Reddit/public-FB/public-Insta pages ONLY. Private
-        groups, Marketplace and WhatsApp cannot be read this way and
-        are never scraped — they flow in via inbox paste-import.
-        Snippet prices must appear verbatim and exact-match the part
-        before saving; asking vs sold and >30-day staleness flagged.
-        Keyless (no EXA_API_KEY, no proxy): clear skipped result +
-        exact queries. Via hosted proxy when configured (v15).
+        Seller-style queries (community.public_queries) over publicly
+        indexed Facebook/OLX/Daraz/Reddit/Insta pages ONLY, via own
+        Exa key or hosted proxy. Private groups/Marketplace login
+        wall are never scraped — paste-import. Snippet price verbatim
+        (incl. FB formats 25k/24.5k/bare 25,000) + community_match
+        before saving; condition defaults used (Marketplace) unless
+        sealed/brand-new/tray/refurbished stated; sold/stale flagged
+        as evidence. ALWAYS returns per-source diagnostics — no
+        silent zero: queries, found, saved, rejected + reasons, and
+        a plain Facebook note when FB indexed nothing.
         """
         try:
             part = get_part(part_id)
         except KeyError:
             return _err(f"unknown part_id {part_id!r}")
         queries = public_queries(part)
+        labels = []
+        for spec in queries:
+            if spec["source_label"] not in labels:
+                labels.append(spec["source_label"])
+        per_source = {label: {"label": label, "queries": 0,
+                              "found": 0, "saved": 0, "rejected": 0,
+                              "errors": 0}
+                      for label in labels}
+        for spec in queries:
+            per_source[spec["source_label"]]["queries"] += 1
+        diagnostics = {
+            "queries_run": 0, "via": search_via(),
+            "per_source": per_source,
+            "totals": {"found": 0, "saved": 0, "rejected": 0,
+                       "duplicates": 0, "search_errors": 0},
+            "rejection_reasons": {},
+            "facebook": {"found": 0, "saved": 0, "note": ""},
+            "reddit": {"found": 0, "saved": 0, "note": ""},
+        }
+
+        def reject(spec, entry, code):
+            entry.update({"source": spec["source_tag"],
+                          "source_label": spec["source_label"],
+                          "reason_code": code})
+            rejected.append(entry)
+            per_source[spec["source_label"]]["rejected"] += 1
+            diagnostics["totals"]["rejected"] += 1
+            reasons = diagnostics["rejection_reasons"]
+            reasons[code] = reasons.get(code, 0) + 1
+
         if not optional_key("EXA_API_KEY") and not proxy_configured():
+            diagnostics["facebook"]["note"] = (
+                "Facebook search is off in Free mode — paste a "
+                "Marketplace/group post in Import Post, or unlock "
+                "search (hosted proxy / own free key).")
             return {
                 "error": "Free mode: public community search is off "
                          "(no EXA_API_KEY and no hosted proxy) — "
@@ -488,51 +617,80 @@ class AgentTools:
                          "and paste-import still work.",
                 "skipped": True, "via": "keyless",
                 "part_id": part_id, "queries_would_run": queries,
-                "automatic_when_unlocked": "publicly indexed OLX/Daraz/"
-                "Reddit/public FB/public Insta snippets (own free key "
-                "or hosted proxy — no key needed with the proxy)",
+                "saved": [], "rejected": [],
+                "diagnostics": diagnostics,
                 "paste_import_always": "PPG + private FB/Insta/WhatsApp "
-                "groups via paste-import into data/inbox/ (import-inbox)",
+                "groups via paste-import (Import Post tab)",
             }
         saved, rejected, seen_urls = [], [], set()
         search_errors = []
         existing_urls = {o.url for o in self.store.offers_for(part_id) if o.url}
         for spec in queries:
-            found = self.search_web(spec["query"], domains=[spec["domain"]],
-                                    max_results=max_results)
+            diagnostics["queries_run"] += 1
+            want = min(spec.get("max_results", 5),
+                       max(5, int(max_results)))
+            found = self.search_web(spec["query"],
+                                    domains=[spec["domain"]],
+                                    max_results=want)
             if "error" in found:
                 search_errors.append(found["error"])
-                rejected.append({"query": spec["query"],
-                                 "error": found["error"]})
+                per_source[spec["source_label"]]["errors"] += 1
+                diagnostics["totals"]["search_errors"] += 1
+                reject(spec, {"query": spec["query"],
+                              "error": found["error"],
+                              "reason": found["error"]},
+                       "search_error")
                 continue
             for item in found.get("results", []):
                 url = item.get("url", "")
                 text = f"{item.get('title', '')} {item.get('snippet', '')}".strip()
                 if not url or url in seen_urls:
+                    diagnostics["totals"]["duplicates"] += 1
                     continue
                 seen_urls.add(url)
+                per_source[spec["source_label"]]["found"] += 1
+                diagnostics["totals"]["found"] += 1
                 if url in existing_urls:
-                    rejected.append({"url": url, "reason": "already saved"})
+                    reject(spec, {"url": url, "reason": "already saved"},
+                           "already_saved")
+                    continue
+                if re.search(r"\[wtb\]|\bwant(?:ed)? to buy\b|"
+                             r"\blooking (?:to buy|for)\b|"
+                             r"\[price check\]|\bprice check\b",
+                             text, re.IGNORECASE):
+                    reject(spec, {"url": url, "reason":
+                                  "wanted/price-check post, not a "
+                                  "selling offer"}, "wanted_post")
                     continue
                 whole_pc = whole_pc_reason(text)
                 if whole_pc:
-                    rejected.append({"url": url, "reason": whole_pc})
+                    reject(spec, {"url": url, "reason": whole_pc},
+                           "whole_pc")
                     continue
-                price, saw_absurd = find_price(text)
+                price, saw_absurd = find_price(text, allow_bare=True)
                 if price is None:
-                    rejected.append({"url": url, "reason":
-                                     _ABSURD_PRICE_REASON if saw_absurd
-                                     else "no verbatim Rs price in snippet"})
+                    reject(spec, {"url": url, "reason":
+                                  _ABSURD_PRICE_REASON if saw_absurd
+                                  else "no verbatim price in snippet "
+                                       "(DM-for-price / login wall)"},
+                           "absurd_price" if saw_absurd else "no_price")
                     continue
-                match = match_title(text, part)
-                if not match.matched:
-                    rejected.append({"url": url,
-                                     "reason": f"no exact match: {match.reason}"})
+                matched, reason = community_match(text, part)
+                if not matched:
+                    reject(spec, {"url": url,
+                                  "reason": f"no exact match: {reason}"},
+                           "mismatch")
                     continue
                 lower = text.lower()
-                condition = ("new" if re.search(
-                    r"\bbrand new\b|\bsealed\b", lower)
-                    and "used" not in lower else "used")
+                if "tray" in lower:
+                    condition = "tray"
+                elif "refurbished" in lower or "repacked" in lower:
+                    condition = "refurbished"
+                elif re.search(r"\bbrand new\b|\bsealed\b", lower) \
+                        and "used" not in lower:
+                    condition = "new"
+                else:
+                    condition = "used"  # Marketplace default
                 sold = bool(re.search(r"\bsold\b", lower))
                 posted = parse_posted_date(item.get("published_date", ""))
                 stale = is_stale(posted)
@@ -546,6 +704,7 @@ class AgentTools:
                 record = {"part_id": part_id, "offer": _offer_dict(offer),
                           "sold": sold, "stale": stale,
                           "posted_date": item.get("published_date", ""),
+                          "match_reason": reason,
                           "extraction": "public-indexed-snippet"}
                 evidence_id = self._register_evidence(record)
                 entry = {"evidence_id": evidence_id, **record}
@@ -554,14 +713,58 @@ class AgentTools:
                     self.store.record_post(
                         digest, part_id, price, spec["source_tag"], url)
                 saved.append(entry)
+                per_source[spec["source_label"]]["saved"] += 1
+                diagnostics["totals"]["saved"] += 1
+        fb = per_source.get("Facebook", {"found": 0, "saved": 0,
+                                         "errors": 0})
+        diagnostics["facebook"] = {"found": fb["found"],
+                                   "saved": fb["saved"], "note": ""}
+        if fb["errors"] and fb["found"] == 0:
+            diagnostics["facebook"]["note"] = (
+                "Facebook search errored (proxy/key upstream — see "
+                "rejected reasons). Paste a Marketplace/group post "
+                "in Import Post meanwhile.")
+        elif fb["found"] == 0:
+            diagnostics["facebook"]["note"] = (
+                "Facebook public listings not indexed for this part "
+                "— paste a post from Marketplace/groups in Import "
+                "Post (private groups are never scraped).")
+        elif fb["saved"] == 0:
+            diagnostics["facebook"]["note"] = (
+                f"Facebook: {fb['found']} indexed result(s) found, "
+                "none saved — see rejection reasons below. Paste "
+                "the exact post in Import Post to add it.")
+        else:
+            diagnostics["facebook"]["note"] = (
+                f"Facebook: {fb['saved']} price(s) saved from "
+                f"{fb['found']} indexed result(s).")
+        rd = per_source.get("Reddit", {"found": 0, "saved": 0,
+                                       "errors": 0})
+        diagnostics["reddit"] = {"found": rd["found"],
+                                 "saved": rd["saved"], "note": ""}
+        if rd["errors"] and rd["found"] == 0:
+            diagnostics["reddit"]["note"] = (
+                "Reddit search errored (proxy/key upstream — see "
+                "rejected reasons). Paste a WTS post in Import Post.")
+        elif rd["found"] == 0:
+            diagnostics["reddit"]["note"] = (
+                "Reddit: no indexed r/PakGamers WTS posts found "
+                "for this part — paste the post in Import Post.")
+        elif rd["saved"] == 0:
+            diagnostics["reddit"]["note"] = (
+                f"Reddit: {rd['found']} indexed post(s) found, "
+                "none saved — see rejection reasons below.")
+        else:
+            diagnostics["reddit"]["note"] = (
+                f"Reddit: {rd['saved']} price(s) saved from "
+                f"{rd['found']} indexed WTS post(s).")
         result = {"part_id": part_id, "queries_run": queries,
                   "saved": saved, "rejected": rejected,
-                  "via": search_via(),
+                  "via": search_via(), "diagnostics": diagnostics,
                   "note": "snippet asking prices, verbatim-validated; "
                           "private groups are paste-import only"}
         if search_errors and len(search_errors) == len(queries) \
                 and not saved:
-            # e.g. hosted proxy down: honest skip, not a failure wall.
             result["error"] = search_errors[0]
             result["skipped"] = True
         return result

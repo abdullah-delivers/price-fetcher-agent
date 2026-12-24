@@ -184,7 +184,7 @@ def proxy_health(timeout: float = 3.0) -> bool:
             headers={"Accept": "application/json",
                      # Cloudflare 403s the default Python-urllib UA
                      # (error 1010) — identify the app honestly.
-                     "User-Agent": "PriceFetcherAgent/0.16"})
+                     "User-Agent": "PriceFetcherAgent/0.17"})
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             data = json.loads(resp.read(8192).decode("utf-8", "replace"))
             ok = resp.status == 200 and bool(data.get("ok"))
@@ -202,7 +202,7 @@ def _post(path: str, payload: dict, timeout: float = PROXY_TIMEOUT) -> dict:
         url + path, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
                  "Accept": "application/json",
-                 "User-Agent": "PriceFetcherAgent/0.16"},
+                 "User-Agent": "PriceFetcherAgent/0.17"},
         method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:

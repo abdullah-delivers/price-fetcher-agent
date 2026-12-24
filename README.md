@@ -53,6 +53,10 @@ in your local `.env` and are never shown.
 - **Ask Agent** — e.g. *"what the price of the 2600 x amd"* or
   *"tell me about RX 6800xt"*. Simple questions answer instantly;
   complex ones use the agent tool loop.
+- **Check Community** — Facebook Marketplace/public groups +
+  Reddit r/PakGamers WTS + OLX/Daraz, seller-style queries
+  (RX580, 25k), with **per-source diagnostics**: found / saved /
+  rejected + reasons per source, never a silent zero.
 - **Import Post** — paste a Facebook/PPG/OLX/WhatsApp sale post;
   the agent extracts part, price, condition and city.
 - **Price Alert** — set a target price per component.
