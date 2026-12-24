@@ -434,7 +434,7 @@ class TestFastEndpoint(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["mode"], "llm")
         self.assertIn("OpenRouter key is not set", data["error"])
-        self.assertIn("copy your .env from the previous folder",
+        self.assertIn("setup card",
                       data["error"])
 
     def test_clean_bad_prices_removes_only_bogus_rows(self):

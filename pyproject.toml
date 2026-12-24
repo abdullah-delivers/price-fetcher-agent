@@ -4,18 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "price-fetcher-agent"
-version = "0.1.0"
+version = "0.14.0"
 description = "Checks Pakistan market prices for the same PC component and decides what price is good (deterministic Python verdict; LLM never invents prices)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "Proprietary" }
-# v1 core is stdlib-only on purpose: catalog, matching, pricing,
-# extraction and SQLite need no third-party packages, so it runs anywhere.
+# Stdlib-only on purpose: catalog, matching, pricing, extraction,
+# SQLite, LLM/search HTTP calls and the web UI need NO third-party
+# packages, so install.bat / install.sh have nothing to download.
 dependencies = []
 
 [project.optional-dependencies]
-# Later steps (live discovery/fetch/LLM) will use these; not needed for v1.
-live = ["httpx", "python-dotenv", "openai"]
 dev = ["pytest"]
 
 [project.scripts]

@@ -83,7 +83,8 @@ class TestStubsRaiseClearly(unittest.TestCase):
         from price_agent.discovery import DiscoveryClient
         from price_agent.llm import LlmClient
 
-        with patch.dict(os.environ, {}, clear=True):
+        with patch.dict(os.environ, {}, clear=True), \
+                patch("price_agent.config.load_env", lambda *a: None):
             with self.assertRaises(MissingKeyError):
                 DiscoveryClient("exa").search("RX 580 8GB")
             with self.assertRaises(MissingKeyError):

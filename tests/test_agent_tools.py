@@ -66,9 +66,10 @@ class TestToolValidation(unittest.TestCase):
         self.assertIn("stopped", again["error"])
 
     def test_search_without_key_no_fake_results(self):
-        import os
-        os.environ.pop("EXA_API_KEY", None)
-        result = make_tools().search_web("RX 580 8GB price Pakistan")
+        from unittest import mock
+        with mock.patch("price_agent.tools.optional_key",
+                        return_value=""):
+            result = make_tools().search_web("RX 580 8GB price Pakistan")
         self.assertEqual(result["results"], [])
         self.assertIn("EXA_API_KEY", result["error"])
 

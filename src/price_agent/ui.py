@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .catalog import CATALOG, CATEGORY_ORDER, get_part
 from .chart import load_history, render_chart_html
-from .config import MissingKeyError, optional_key
+from .config import MissingKeyError, optional_key, save_keys
 from .graphs import bucket_bars_svg, distribution_svg, starter_bars_svg
 from .pricing import CONDITIONS, SOURCES
 from .store import PriceStore
@@ -384,6 +384,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "/api/agent": self._agent,
                 "/api/alert": self._alert,
                 "/api/clean-bad-prices": self._clean_bad_prices,
+                "/api/setup-keys": self._setup_keys,
             }
             handler = handlers.get(route)
             if handler is None:
@@ -492,11 +493,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "error":
                     "OpenRouter key is not set, so the agent brain "
-                    "cannot run. Add OPENROUTER_API_KEY to the .env "
-                    "file in the price-fetcher-agent folder, then "
-                    "restart. If you extracted this version into a "
-                    "new folder, copy your .env from the previous "
-                    "folder into this one. Simple price questions, "
+                    "cannot run. Paste a free key in the setup card "
+                    "at the top of this page (or add "
+                    "OPENROUTER_API_KEY to the .env file). Simple "
+                    "price questions, "
                     "sweep, community check and import still work "
                     "without it.",
                 "mode": "llm", "elapsed_ms": elapsed_ms()})
@@ -562,6 +562,36 @@ class _Handler(BaseHTTPRequestHandler):
             result = store.delete_implausible_prices()
         self._send_json(200, result)
 
+    def _setup_keys(self, body: dict) -> None:
+        # First-run setup card (v14): save free API keys to the local
+        # .env only. Localhost-only server; values are validated
+        # loosely, never echoed in the response, never logged.
+        values: dict[str, str] = {}
+        for field, env_name in (("openrouter_key", "OPENROUTER_API_KEY"),
+                                ("exa_key", "EXA_API_KEY")):
+            raw = body.get(field)
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                continue
+            if not isinstance(raw, str):
+                raise _BadRequest(f"{field} must be text")
+            key = raw.strip()
+            if not (10 <= len(key) <= 300) or \
+                    not re.fullmatch(r"[A-Za-z0-9._\-]+", key):
+                raise _BadRequest(
+                    "That does not look like a key — paste the whole "
+                    "key with no spaces, or leave the box empty.")
+            values[env_name] = key
+        if not values:
+            raise _BadRequest("Paste at least one key, or close setup "
+                              "— the app also works without keys.")
+        with self._lock:
+            status = save_keys(values)
+        self._send_json(200, {
+            "saved": sorted(values),
+            "openrouter_key_set": status["OPENROUTER_API_KEY"],
+            "exa_key_set": status["EXA_API_KEY"],
+        })
+
 
 # The single page. Embedded so the UI works offline with zero assets.
 # Red + yellow theme on dark charcoal, per Muhammad's request.
@@ -622,6 +652,8 @@ main{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;padding:18p
 .card h2{margin:0 0 6px;font-size:18px;font-weight:800}
 .card h2 .accent{color:var(--yellow)}
 .card h3{margin:14px 0 8px;font-size:15px;color:var(--yellow-soft)}
+.setup-card{border:2px solid var(--yellow)}
+#setupMsg{min-height:22px;color:var(--yellow-soft);font-size:14px;font-weight:700}
 .lede{color:var(--muted);font-size:14px;margin:0 0 6px;max-width:72ch}
 .muted{color:var(--muted);font-size:14px}
 .warn{color:#ffb3b3;font-weight:700}
@@ -1019,6 +1051,31 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
   </section>
 
   <div>
+    <section class="card setup-card" id="setupCard" style="--d:0s;display:none"
+      aria-label="First-run setup">
+      <h2>Welcome — <span class="accent">2-minute setup (keys optional)</span></h2>
+      <p class="lede">The app already works without keys: store sweep,
+      paste-import and fast saved-price answers. Add two <b>free</b>
+      keys to unlock the agent brain and Facebook/community search.
+      Keys are saved only in the local <b>.env</b> file on this
+      computer — never uploaded, never shown again.</p>
+      <label for="setupOpenRouter">OpenRouter key — the agent brain
+        (<a href="https://openrouter.ai/keys" target="_blank"
+        rel="noopener noreferrer">get a free key</a>)</label>
+      <input id="setupOpenRouter" type="password" autocomplete="off"
+        placeholder="Paste OpenRouter key (or leave empty)">
+      <label for="setupExa">Exa key — web + Facebook/community search
+        (<a href="https://dashboard.exa.ai/api-keys" target="_blank"
+        rel="noopener noreferrer">get a free key</a>)</label>
+      <input id="setupExa" type="password" autocomplete="off"
+        placeholder="Paste Exa key (or leave empty)">
+      <div class="actions">
+        <button class="action yellow" id="btnSetupSave">Save keys</button>
+        <button class="action ghost" id="btnSetupSkip">Skip — use without keys</button>
+      </div>
+      <div id="setupMsg" role="status"></div>
+    </section>
+
     <section class="card" style="--d:.05s" aria-label="Starter pack">
       <h2>Starter Pack — <span class="accent">14 basics most people start from</span></h2>
       <p class="lede">One press checks live stores + public community listings
@@ -1348,7 +1405,42 @@ async function loadStatus() {
     " · OpenRouter: " + (s.openrouter_key_set ? "set" : "not set") +
     " · Exa: " + (s.exa_key_set ? "set" : "not set");
   if (s.part_count) $("partsCount").textContent = "(" + s.part_count + ")";
+  // First-run setup card: show only while a key is missing and the
+  // user has not skipped it on this browser.
+  const skipped = localStorage.getItem("pf-setup-skipped") === "1";
+  $("setupCard").style.display =
+    (!s.openrouter_key_set || !s.exa_key_set) && !skipped ? "" : "none";
 }
+$("btnSetupSkip").addEventListener("click", () => {
+  localStorage.setItem("pf-setup-skipped", "1");
+  $("setupCard").style.display = "none";
+  toast("No problem — sweep, import and fast answers work without keys.");
+});
+$("btnSetupSave").addEventListener("click", async () => {
+  const payload = {
+    openrouter_key: $("setupOpenRouter").value.trim(),
+    exa_key: $("setupExa").value.trim()
+  };
+  if (!payload.openrouter_key && !payload.exa_key) {
+    $("setupMsg").textContent =
+      "Paste at least one key, or press Skip — the app works without keys.";
+    return;
+  }
+  $("setupMsg").textContent = "Saving to local .env…";
+  const r = await postJson("/api/setup-keys", payload);
+  // Clear the boxes either way; keys are never shown again.
+  $("setupOpenRouter").value = "";
+  $("setupExa").value = "";
+  if (r.error) { $("setupMsg").textContent = r.error; return; }
+  localStorage.removeItem("pf-setup-skipped");
+  $("setupMsg").textContent =
+    "Saved ✓ Keys active now — no restart needed. Run Check Starter Pack!";
+  toast("Keys saved locally. Agent brain + community search unlocked.");
+  await loadStatus();
+  if (r.openrouter_key_set && r.exa_key_set) {
+    setTimeout(() => { $("setupCard").style.display = "none"; }, 2500);
+  }
+});
 document.querySelectorAll(".quick-chip").forEach(chip => {
   chip.addEventListener("click", async () => {
     if (!allParts.length) await loadParts();

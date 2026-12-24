@@ -16,7 +16,16 @@ from urllib.parse import urlparse
 
 from .pricing import Offer
 
-DEFAULT_SEED = Path(__file__).resolve().parents[2] / "data" / "seed_urls.csv"
+def _default_seed() -> Path:
+    root = Path(__file__).resolve().parents[2]
+    candidate = root / "data" / "seed_urls.csv"
+    if candidate.is_file():
+        return candidate
+    # pip-installed package run from the project folder
+    return Path.cwd() / "data" / "seed_urls.csv"
+
+
+DEFAULT_SEED = _default_seed()
 
 # Registry condition wording -> (canonical condition, source bucket).
 # Dealer-used and community-used are different markets from store-new.

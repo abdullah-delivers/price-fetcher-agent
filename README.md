@@ -1,20 +1,43 @@
-# Price-Fetcher Agent
+# Price Fetcher Agent
 
-A Python **agent** — LLM brain + tools + memory + chart output — that
+A Python **agent** — LLM brain + tools + memory + graph output — that
 checks the Pakistan market for the **same** PC component and decides
-what price is good. The model plans and calls tools; deterministic
-Python validates every argument and computes the verdict (median,
-outlier rejection, price bands). **The LLM never invents a price:**
-every price must be extracted verbatim from a fetched retailer page
-or a pasted community post, and only evidence records created by the
-tools can be saved to history.
+what price is good: store prices, Facebook Marketplace / public group
+listings, OLX/Daraz/Reddit, with median-by-bucket graphs. The model
+plans and calls tools; deterministic Python validates every argument
+and computes the verdict. **The LLM never invents a price** — every
+price is extracted verbatim from a fetched page or a pasted post.
 
-Background analysis (24 Dec 2026):
-`~/workspace/proactivity/price-fetcher-agent-analysis-dec24-2026.md`
-Key finding: there is no free open API for Pakistani PC prices, so the
-plan is search-API discovery (Exa/Tavily) + polite retailer-page fetch
-+ JSON-LD extraction. This is a fresh project, not built inside the
-IEC course template (that copy stays for the assignment only).
+## Install in 2 minutes (anyone)
+
+**Option A — zip (Windows, no commands):**
+1. Download `price-fetcher-agent-v14.zip`, right-click → **Extract All**.
+2. Open the folder, double-click **`install.bat`** — it checks Python
+   (asks before installing 3.12 via winget), sets up `.venv` + `.env`,
+   adds a Desktop shortcut, and launches the app in your browser.
+3. First run shows a **setup card**: paste free
+   [OpenRouter](https://openrouter.ai/keys) /
+   [Exa](https://dashboard.exa.ai/api-keys) keys (optional — sweep,
+   paste-import and fast answers work without), or press **Skip**.
+4. Press **Check Starter Pack**.
+
+**Option B — git clone (Windows/Mac/Linux):**
+```sh
+git clone https://github.com/abdullah-delivers/price-fetcher-agent.git
+cd price-fetcher-agent
+install.bat        # Windows
+./install.sh       # Mac / Linux
+```
+
+Requirements: Python 3.11+ only — the app is **stdlib-only**, nothing
+else to download. Full guide, troubleshooting and uninstall:
+**[INSTALL.md](INSTALL.md)**. Update by extracting a new zip into the
+same folder and choosing Replace — keys and price history survive.
+
+Background analysis (24 Dec 2026): there is no free open API for
+Pakistani PC prices, so the plan is search-API discovery (Exa) +
+polite retailer-page fetch + JSON-LD extraction + community
+paste-import. Fresh project, not built inside the IEC course template.
 
 ## Status: agent core built (24 Dec 2026 night)
 
@@ -85,17 +108,12 @@ RX 570/580 / GTX 1050 are mostly used market; RTX 5060 Ti is new).
 
 ## Setup
 
-Requires Python ≥ 3.11. **v1 core is stdlib-only** (no third-party
-dependencies), so it runs anywhere; `uv` is the intended tool once
-live-step dependencies (`httpx`, `python-dotenv`, `openai`) are added
-as the `live` extra in `pyproject.toml`.
-
+See **Install in 2 minutes** at the top and [INSTALL.md](INSTALL.md).
+Python >= 3.11, stdlib-only, no third-party dependencies.
 `sweep`, `import-post`, catalog/demo/check/chart and tests need no
-keys. For the LLM agent + web search, Muhammad adds his own keys:
-copy `.env.example` to `.env` in the project root and fill in
-`OPENROUTER_API_KEY` (agent brain) and `EXA_API_KEY` (search_web)
-locally. Never commit `.env` (`.gitignore` protects it) and never
-share keys in chat.
+keys. Free OpenRouter/Exa keys are optional and can be pasted into
+the first-run setup card (saved to local `.env` only, never
+committed, never shared in chat).
 
 ## Assignment summary (IEC Agentic AI)
 
@@ -114,11 +132,11 @@ import_community_post, check_community_posts, save/get history,
 compare_prices, make_chart, price_alert, watchlist, sources) →
 `catalog.py` (183 parts, exact-match rules) + `pricing.py`
 (median/outliers/bands per condition+source bucket, never mixed) +
-`store.py` (SQLite) + `graphs.py`/`chart.py + graphs.py` (SVG) + `ui.py`
+`store.py` (SQLite) + `graphs.py`/`chart.py` (SVG) + `ui.py`
 (localhost web UI, double-click `start-agent.bat`).
 
-**Keys:** copy `.env.example` to `.env` and add your own
-`OPENROUTER_API_KEY` / `EXA_API_KEY`. Keys are never committed.
+**Keys:** paste free keys into the setup card, or copy
+`.env.example` to `.env`. Keys are never committed.
 
 **Facebook/community legal limits:** public-indexed snippets only
 (8 bounded Exa queries/part, Facebook-first in v13). No scraping
@@ -129,7 +147,11 @@ paste-import (Import Post tab, quick source chips).
 **Screenshots:** _placeholder — add UI / completion-card / graph
 screenshots here for submission._
 
-## User interface — no commands (v13, 25 Dec 2026 night)
+## User interface — no commands (v14 easy install, 25 Dec 2026)
+
+v14: one-double-click `install.bat`/`install.sh`, first-run setup
+card for free keys (saved to local .env, active without restart),
+Desktop shortcut, INSTALL.md. v13 below.
 
 v13: Facebook-first community sweep (Marketplace/groups/city
 queries), graph-based results everywhere (summary bars, modal

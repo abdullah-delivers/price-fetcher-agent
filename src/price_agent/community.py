@@ -36,7 +36,15 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 
 STALE_DAYS = 30
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _project_root() -> Path:
+    root = Path(__file__).resolve().parents[2]
+    if (root / "data").is_dir():
+        return root
+    # pip-installed package run from the project folder
+    return Path.cwd()
+
+
+PROJECT_ROOT = _project_root()
 DEFAULT_SOURCES_PATH = PROJECT_ROOT / "data" / "community_sources.csv"
 DEFAULT_INBOX = PROJECT_ROOT / "data" / "inbox"
 
