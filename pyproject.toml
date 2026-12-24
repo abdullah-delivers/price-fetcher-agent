@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "price-fetcher-agent"
+version = "0.1.0"
+description = "Checks Pakistan market prices for the same PC component and decides what price is good (deterministic Python verdict; LLM never invents prices)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Proprietary" }
+# v1 core is stdlib-only on purpose: catalog, matching, pricing,
+# extraction and SQLite need no third-party packages, so it runs anywhere.
+dependencies = []
+
+[project.optional-dependencies]
+# Later steps (live discovery/fetch/LLM) will use these; not needed for v1.
+live = ["httpx", "python-dotenv", "openai"]
+dev = ["pytest"]
+
+[project.scripts]
+price-agent = "price_agent.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/price_agent"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

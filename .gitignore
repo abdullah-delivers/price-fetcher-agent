@@ -1,0 +1,37 @@
+# Secrets — never commit keys
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+
+# Local price data
+data/*.db
+data/*.db-journal
+*.sqlite3
+
+# Generated charts/reports
+data/*.html
+reports/
+
+# Community inbox drops (may contain seller names/links — never commit)
+data/inbox/*.txt
+data/inbox/*.md
+!data/inbox/README.md
+data/inbox/*.png
+data/inbox/*.jpg
+data/inbox/*.jpeg
+data/inbox/*.webp
+data/inbox/processed/*
+!data/inbox/processed/.gitkeep
+data/inbox/failed/*
+!data/inbox/failed/.gitkeep
