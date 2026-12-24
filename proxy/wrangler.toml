@@ -1,0 +1,17 @@
+# Price Fetcher Agent hosted proxy — Cloudflare Worker config example.
+# Deploy guide: proxy/README.md
+# Secrets (EXA_API_KEY / OPENROUTER_API_KEY) are set in the
+# Cloudflare dashboard or via `wrangler secret put` — NEVER here.
+name = "price-fetcher-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# Optional but recommended: KV namespace for per-IP daily caps
+# (search 60/day, chat 30/day). Create it in the dashboard
+# (Workers & Pages -> KV -> Create namespace, e.g. "price-fetcher-rate")
+# or: wrangler kv namespace create RATE_KV
+# then uncomment and paste the namespace id:
+# [[kv_namespaces]]
+# binding = "RATE_KV"
+# id = "REPLACE_WITH_KV_NAMESPACE_ID"

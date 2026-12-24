@@ -386,7 +386,9 @@ class TestFastEndpoint(unittest.TestCase):
         self.assertNotIn("error", data)
         self.assertIn("No saved prices", data["answer"])
         self.assertIn("EXA_API_KEY", data["answer"])
-        self.assertIn("copy your `.env` from", data["answer"])
+        self.assertIn("Free mode", data["answer"])
+        self.assertIn("Unlock AI brain + Facebook search",
+                      data["answer"])
         self.assertIn("Components picker", data["answer"])
         self.assertIn("Import Post", data["answer"])
         self.assertTrue(any("Exa" in f for f in data["failures"]))
@@ -426,16 +428,21 @@ class TestFastEndpoint(unittest.TestCase):
         self.assertIn("Fallback answer", page)
         self.assertIn("free model returned an empty answer", page)
 
-    def test_v9_llm_missing_key_mentions_copying_env(self):
+    def test_v15_llm_keyless_complex_goal_fallback_not_dead_error(self):
+        # v15: complex goal with no own key + no proxy returns a
+        # deterministic Free-mode fallback + unlock hint, not an error.
         with mock.patch("price_agent.agent.optional_key",
-                        return_value=""):
+                        return_value=""), \
+                mock.patch("price_agent.agent.chat_available",
+                           return_value=False):
             status, data = self._post("/api/agent", {
                 "goal": "compare rx 6800 xt vs rtx 3070"})
         self.assertEqual(status, 200)
-        self.assertEqual(data["mode"], "llm")
-        self.assertIn("OpenRouter key is not set", data["error"])
-        self.assertIn("setup card",
-                      data["error"])
+        self.assertNotIn("error", data)
+        self.assertEqual(data["mode"], "fallback")
+        self.assertIn("Free mode", data["answer"])
+        self.assertIn("Unlock AI brain + Facebook search",
+                      data["answer"])
 
     def test_clean_bad_prices_removes_only_bogus_rows(self):
         from price_agent.catalog import get_part

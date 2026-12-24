@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from .config import optional_key, require_key
 from .pricing import Verdict
+from .proxy import chat_available
 
 DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl:free"
 
@@ -23,7 +24,7 @@ class LlmClient:
         self.model = model or optional_key("OPENROUTER_MODEL") or DEFAULT_MODEL
 
     def is_configured(self) -> bool:
-        return bool(optional_key("OPENROUTER_API_KEY"))
+        return chat_available()  # own key or hosted proxy (v15)
 
     def explain_verdict(self, result: Verdict) -> str:
         require_key("OPENROUTER_API_KEY")  # clear "key not set" error first

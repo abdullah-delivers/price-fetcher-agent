@@ -11,8 +11,9 @@ argument in plain Python and decides everything that matters:
   so the model cannot save a price it invented.
 - compare_prices verdicts are deterministic (pricing.py), per
   condition + source bucket, never mixed.
-- search_web needs Muhammad's own EXA_API_KEY in local .env; without
-  it the tool returns a clear missing-key result, never fake results.
+- search_web uses the user's own EXA_API_KEY, else the optional
+  hosted proxy (proxy.py, keys server-side), else Free mode: a clear
+  skipped result, never fake results (v15 keyless-first).
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from .config import optional_key
 from .discovery import RETAILER_DOMAINS
 from .extract import extract_price
 from .match import match_against_catalog, match_title
+from .proxy import ProxyError, proxy_configured, search_via, search_via_proxy
 from .pricing import (
     CONDITIONS, MAX_PLAUSIBLE_PKR, MIN_PLAUSIBLE_PKR, SOURCES, Offer,
     plausible_price, source_bucket, verdict,
@@ -248,35 +250,55 @@ class AgentTools:
                    max_results: int = 8) -> dict:
         if not isinstance(query, str) or not query.strip():
             return _err("query must be a non-empty string")
-        key = optional_key("EXA_API_KEY")
-        if not key:
-            return {"error": "EXA_API_KEY not set in local .env — search "
-                             "unavailable, no results invented. Seed registry "
-                             "URLs can still be fetched directly.",
-                    "results": []}
         include = domains or sorted(self.allowlist)
-        payload = json.dumps({
-            "query": query, "numResults": max(1, min(int(max_results), 10)),
-            "includeDomains": include,
-            "contents": {"text": {"maxCharacters": 1000}},
-        }).encode()
-        request = urllib.request.Request(
-            "https://api.exa.ai/search", data=payload,
-            headers={"Content-Type": "application/json", "x-api-key": key})
-        try:
-            with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT) as resp:
-                data = json.loads(resp.read(MAX_PAGE_BYTES).decode("utf-8", "replace"))
-        except Exception as exc:  # network/HTTP — report, never fabricate
-            return _err(f"Exa search failed: {exc}")
+        via = search_via()
+        if via == "keyless":
+            return {"error": "Free mode: search is off (no EXA_API_KEY "
+                             "and no hosted proxy) — skipped, no results "
+                             "invented. Seed registry URLs can still be "
+                             "fetched directly, and paste-import always "
+                             "works.",
+                    "results": [], "skipped": True, "via": "keyless"}
+        if via == "proxy":
+            try:
+                data = search_via_proxy(query, include, max_results)
+            except ProxyError as exc:
+                return {"error": f"{exc} — search skipped, no results "
+                                 "invented. Paste-import still works.",
+                        "results": [], "skipped": True, "via": "proxy"}
+        else:
+            key = optional_key("EXA_API_KEY")
+            payload = json.dumps({
+                "query": query,
+                "numResults": max(1, min(int(max_results), 10)),
+                "includeDomains": include,
+                "contents": {"text": {"maxCharacters": 1000}},
+            }).encode()
+            request = urllib.request.Request(
+                "https://api.exa.ai/search", data=payload,
+                headers={"Content-Type": "application/json",
+                         "x-api-key": key})
+            try:
+                with urllib.request.urlopen(
+                        request, timeout=FETCH_TIMEOUT) as resp:
+                    data = json.loads(resp.read(MAX_PAGE_BYTES).decode(
+                        "utf-8", "replace"))
+            except Exception as exc:  # network/HTTP — never fabricate
+                return _err(f"Exa search failed: {exc}")
         results = []
         for item in data.get("results", []):
             url = item.get("url", "")
             if url:
                 self.allowlist.add(self._domain(url))
             results.append({"title": item.get("title", ""), "url": url,
-                            "snippet": (item.get("text") or "")[:500],
-                            "published_date": item.get("publishedDate", "")})
-        return {"results": results}
+                            # Direct Exa: text/publishedDate. Hosted
+                            # proxy worker: snippet/published_date.
+                            "snippet": (item.get("text")
+                                        or item.get("snippet")
+                                        or "")[:500],
+                            "published_date": item.get("publishedDate")
+                            or item.get("published_date", "")})
+        return {"results": results, "via": via}
 
     def fetch_page(self, url: str) -> dict:
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
@@ -450,29 +472,36 @@ class AgentTools:
         are never scraped — they flow in via inbox paste-import.
         Snippet prices must appear verbatim and exact-match the part
         before saving; asking vs sold and >30-day staleness flagged.
-        Without EXA_API_KEY: clear missing-key result + exact queries.
+        Keyless (no EXA_API_KEY, no proxy): clear skipped result +
+        exact queries. Via hosted proxy when configured (v15).
         """
         try:
             part = get_part(part_id)
         except KeyError:
             return _err(f"unknown part_id {part_id!r}")
         queries = public_queries(part)
-        if not optional_key("EXA_API_KEY"):
+        if not optional_key("EXA_API_KEY") and not proxy_configured():
             return {
-                "error": "EXA_API_KEY not set in local .env — public "
-                         "community sweep unavailable, no results invented.",
+                "error": "Free mode: public community search is off "
+                         "(no EXA_API_KEY and no hosted proxy) — "
+                         "skipped, no results invented. Store prices "
+                         "and paste-import still work.",
+                "skipped": True, "via": "keyless",
                 "part_id": part_id, "queries_would_run": queries,
-                "automatic_when_key_set": "publicly indexed OLX/Daraz/"
-                "Reddit/public FB/public Insta snippets",
+                "automatic_when_unlocked": "publicly indexed OLX/Daraz/"
+                "Reddit/public FB/public Insta snippets (own free key "
+                "or hosted proxy — no key needed with the proxy)",
                 "paste_import_always": "PPG + private FB/Insta/WhatsApp "
                 "groups via paste-import into data/inbox/ (import-inbox)",
             }
         saved, rejected, seen_urls = [], [], set()
+        search_errors = []
         existing_urls = {o.url for o in self.store.offers_for(part_id) if o.url}
         for spec in queries:
             found = self.search_web(spec["query"], domains=[spec["domain"]],
                                     max_results=max_results)
             if "error" in found:
+                search_errors.append(found["error"])
                 rejected.append({"query": spec["query"],
                                  "error": found["error"]})
                 continue
@@ -525,10 +554,17 @@ class AgentTools:
                     self.store.record_post(
                         digest, part_id, price, spec["source_tag"], url)
                 saved.append(entry)
-        return {"part_id": part_id, "queries_run": queries,
-                "saved": saved, "rejected": rejected,
-                "note": "snippet asking prices, verbatim-validated; "
-                        "private groups are paste-import only"}
+        result = {"part_id": part_id, "queries_run": queries,
+                  "saved": saved, "rejected": rejected,
+                  "via": search_via(),
+                  "note": "snippet asking prices, verbatim-validated; "
+                          "private groups are paste-import only"}
+        if search_errors and len(search_errors) == len(queries) \
+                and not saved:
+            # e.g. hosted proxy down: honest skip, not a failure wall.
+            result["error"] = search_errors[0]
+            result["skipped"] = True
+        return result
 
     def save_history(self, evidence_id: str) -> dict:
         record = self._evidence.get(evidence_id)
@@ -776,7 +812,7 @@ TOOL_SCHEMAS: list[dict] = [
             {"category": {"type": "string", "enum": list(CATEGORY_ORDER)}}, []),
     _schema("read_watchlist", "Watched parts, alert parts, seed-registry parts.",
             {}, []),
-    _schema("search_web", "Search Pakistan retailer pages via Exa (needs key).",
+    _schema("search_web", "Search Pakistan retailer pages (own Exa key or hosted proxy; skipped in Free mode).",
             {"query": {"type": "string"},
              "domains": {"type": "array", "items": {"type": "string"}},
              "max_results": {"type": "integer"}}, ["query"]),

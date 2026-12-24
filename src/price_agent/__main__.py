@@ -1,14 +1,14 @@
 """CLI for the price AGENT (LLM brain + tools + memory + charts).
 
-  agent "<goal>"            LLM tool-calling loop (needs OPENROUTER_API_KEY
-                            in local .env; Muhammad adds it himself)
+  agent "<goal>"            LLM tool-calling loop (own OPENROUTER_API_KEY
+                            or hosted proxy; Free mode = fallback)
   sweep <part-id>           deterministic pipeline over seed registry URLs
                             (--dry-run = 24 Dec registry snapshot, not live;
                             default = polite live fetch, small limit)
   import-post "<text>"      extract a pasted PPG/FB/WhatsApp post
   import-inbox              import post files dropped in data/inbox/
   check-community <part>    public-indexed OLX/Daraz/Reddit/public
-                            FB/Insta snippet sweep (needs EXA key)
+                            FB/Insta snippet sweep (own EXA key or hosted proxy; skipped in Free mode)
   sources                   community registry + legal access route
   alert <part-id> <target>  store a target-price alert
   ui                        local red/yellow web UI (double-click
@@ -293,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     inbox.add_argument("--db", default="data/prices.db")
     community = sub.add_parser(
         "check-community",
-        help="public-indexed community snippet sweep (needs EXA key)")
+        help="public-indexed community snippet sweep (own EXA key or hosted proxy; Free mode skips)")
     community.add_argument("part_id")
     community.add_argument("--limit", type=int, default=5)
     community.add_argument("--db", default="data/prices.db")

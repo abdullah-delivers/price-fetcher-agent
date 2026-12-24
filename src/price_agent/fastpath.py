@@ -49,6 +49,7 @@ from .match import (
     match_against_catalog,
     stated_vram_gb,
 )
+from .proxy import proxy_configured
 from .registry import seed_for
 
 # Goals that need the LLM brain, even if a part is named.
@@ -585,13 +586,15 @@ def compose_fast_answer(tools, store, part, mode: str,
             lines.append(
                 "This part has no seed store pages yet, so the store "
                 "sweep cannot check it automatically.")
-        if "Exa key not set" in failure_text:
+        if "Exa" in failure_text or "Free mode" in failure_text:
             lines.append(
-                "Add **EXA_API_KEY** to the `.env` file in the "
-                "price-fetcher-agent folder (if you extracted this "
-                "version into a new folder, copy your `.env` from "
-                "the previous folder), restart the agent, then "
-                "press **Check Community**.")
+                "Community search is off in **Free mode** (no "
+                "**EXA_API_KEY** and no hosted proxy) — no key is "
+                "needed for store prices or paste-import. To unlock "
+                "Facebook/community search, use **Unlock AI brain + "
+                "Facebook search** at the top (hosted proxy = no key "
+                "needed, or paste your own free key in the setup "
+                "card), then press **Check Community**.")
         lines.append(
             f"Or select **{part.name}** in the Components picker "
             "and paste a PPG/FB/OLX post in **Import Post** — "
@@ -605,8 +608,9 @@ def run_fast_price(tools, store, part_id: str,
     """Answer a price/profile query deterministically (no LLM).
 
     Saved offers -> instant answer. Nothing saved -> live store sweep
-    (when seed URLs exist) + public community check (when the Exa key
-    is set), run directly in Python, then the same composed answer.
+    (when seed URLs exist) + public community check (own Exa key or
+    hosted proxy; skipped honestly in Free mode), run directly in
+    Python, then the same composed answer.
     Profile queries (v10) reuse this live check, clearly labelled
     in the answer, with catalog attributes on top.
     """
@@ -632,7 +636,7 @@ def run_fast_price(tools, store, part_id: str,
                         f"{failure.get('error') or 'fetch failed'}")
         else:
             failures.append("stores: no seed store pages for this part")
-        if optional_key("EXA_API_KEY"):
+        if optional_key("EXA_API_KEY") or proxy_configured():
             community = tools.check_community_posts(part_id)
             if community.get("error"):
                 failures.append(f"community: {community['error']}")
@@ -646,7 +650,8 @@ def run_fast_price(tools, store, part_id: str,
                             f"community search: {rejected['error']}")
         else:
             failures.append(
-                "community: Exa key not set, public listings not searched")
+                "community: Free mode (Exa key not set, no hosted "
+                "proxy), public listings not searched")
     return {
         "answer": compose_fast_answer(tools, store, part, mode,
                                       checked, failures, kind=kind),
@@ -738,4 +743,53 @@ def empty_answer_fallback(tools, store, goal: str) -> dict:
     payload["mode"] = "fallback"
     payload["kind"] = "fallback"
     payload["stopped_reason"] = "empty_answer_fallback"
+    return payload
+
+
+UNLOCK_HINT = (
+    "Unlock the agent brain + Facebook search with **Unlock AI "
+    "brain + Facebook search** at the top — hosted proxy needs no "
+    "key at all, or paste your own free key in the setup card.")
+
+
+def free_mode_fallback(tools, store, goal: str,
+                       reason: str = "off") -> dict:
+    """Deterministic answer for complex goals in Free mode (v15).
+
+    The agent brain is off (no own key, no/reachable proxy), but the
+    user still gets a real answer: part profile / variant question /
+    honest guidance + one-line unlock hint. Never a dead error.
+    """
+    if reason == "proxy-down":
+        head = ("The hosted proxy is unavailable right now, so here "
+                "is the deterministic Free-mode answer instead:")
+    else:
+        head = ("**Free mode** — the agent brain is off (no keys "
+                "needed for everything else), so here is the "
+                "deterministic answer instead:")
+    part_id = identify_part(goal)
+    if part_id:
+        payload = run_fast_price(tools, store, part_id, kind="profile")
+        payload["answer"] = head + "\n\n" + payload["answer"]
+    else:
+        candidates = ambiguous_candidates(goal)
+        if candidates:
+            payload = run_fast_variant(tools, store, candidates)
+            payload["answer"] = head + "\n\n" + payload["answer"]
+        else:
+            payload = {
+                "answer": head + "\n\nTry a simple price question "
+                          "like \"price of RX 580 8GB\" or \"tell me "
+                          "about Ryzen 5 2600X\" — those answer "
+                          "instantly in Free mode. Store sweep, "
+                          "Starter Pack, paste-import and graphs "
+                          "also work with no keys.",
+                "part_id": None, "part_name": None, "steps": 0,
+                "tool_calls": [], "usage_cost": 0.0,
+                "checked": [], "failures": [],
+            }
+    payload["answer"] += "\n\n" + UNLOCK_HINT
+    payload["mode"] = "fallback"
+    payload["kind"] = "free-mode"
+    payload["stopped_reason"] = "free_mode_fallback"
     return payload

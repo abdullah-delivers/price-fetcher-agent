@@ -6,7 +6,7 @@ The app runs **only on your computer** (127.0.0.1) and is
 
 ## Windows (easiest)
 
-1. Download the zip (`price-fetcher-agent-v14.zip`) or clone the repo.
+1. Download the zip (`price-fetcher-agent-v15.zip`) or clone the repo.
 2. Right-click the zip → **Extract All** (do not run it inside the zip).
 3. Open the extracted `price-fetcher-agent` folder.
 4. Double-click **`install.bat`**.
@@ -15,8 +15,9 @@ The app runs **only on your computer** (127.0.0.1) and is
    - It creates a private `.venv`, checks the app, prepares `.env`
      (never overwriting an existing one), puts a
      **"Price Fetcher Agent"** shortcut on your Desktop, and launches.
-5. Your browser opens the app. On first run a **setup card** appears:
-   paste free keys if you want them (below), or press **Skip**.
+5. Your browser opens the app in **Free mode — no keys needed**
+   (or **Connected** if the hosted proxy is shipped). Nothing to
+   paste, no signup.
 6. Press **Check Starter Pack** and watch the graphs.
 
 Next time: double-click the Desktop shortcut or `start-agent.bat`.
@@ -37,20 +38,21 @@ cd price-fetcher-agent
 Needs Python 3.11+ (`python3 --version`). Mac: `brew install python@3.12`
 if missing. Linux: your distro's `python3` + `python3-venv` package.
 
-## Free keys (optional, 1 minute)
+## Modes — no keys needed (v15)
 
-The app works **without keys**: store sweep, paste-import of
-Facebook/PPG posts, and fast saved-price answers. Keys unlock more:
-
-| Key | Unlocks | Get it free |
+| Mode | Badge | What works |
 |---|---|---|
-| OpenRouter | Agent brain (complex questions, full market check) | https://openrouter.ai/keys |
-| Exa | Web + Facebook/community search | https://dashboard.exa.ai/api-keys |
+| **Free mode** (default) | "Free mode — no keys needed" | Store sweep, Starter Pack (stores; community skipped with a note), fast price answers, paste-import, graphs/charts, alerts |
+| **Connected** (hosted proxy shipped) | "Connected — AI + Facebook search on, no keys needed" | Everything, incl. agent brain + Facebook/community search — still no keys for you |
+| **Your keys active** (optional) | "Your keys active" | Everything on your own free quota |
 
-Paste them into the setup card in the app and press **Save keys** —
-they are written only to the local `.env` file, take effect
-immediately (no restart), and are never shown again or uploaded.
-Prefer files? Copy `.env.example` to `.env` and fill it in yourself.
+Unlock is optional: click **Unlock AI brain + Facebook search**
+to paste a hosted-proxy URL (no key needed) or your own free
+[OpenRouter](https://openrouter.ai/keys) /
+[Exa](https://dashboard.exa.ai/api-keys) keys. They are saved
+only to the local `.env`, take effect immediately, and are never
+shown again or uploaded. Hosts: deploy the proxy once — see
+[proxy/README.md](proxy/README.md).
 
 **Never share your keys** in chat, screenshots, or GitHub. `.gitignore`
 already blocks `.env` from being committed.
@@ -69,7 +71,8 @@ already blocks `.env` from being committed.
 | SmartScreen warning | **More info → Run anyway** (read `install.bat` in Notepad first if unsure) |
 | Browser did not open | Open http://127.0.0.1:8765/ yourself; if the port was busy the app uses the next free one — check the black window for the exact address |
 | "ports 8765-8774 are all busy" | Close other copies of the app (black windows), then start again |
-| Keys "not set" in footer | Paste them in the setup card, or check `.env` sits next to `install.bat` (not in a nested folder) |
+| "Free mode" badge | Normal — no keys needed. For AI + Facebook search use **Unlock AI brain + Facebook search** (proxy URL or own free keys) |
+| Proxy unavailable note | Hosted proxy is down/limit reached; app falls back to Free mode. Try later or paste your own free keys via Unlock |
 | Extracted into a nested folder | If you see `price-fetcher-agent\price-fetcher-agent`, use the inner folder — or re-extract and choose **Replace** |
 | Prices empty for a part | Normal until checked: press **Check Starter Pack** or **Check Community**; history builds over days |
 
@@ -88,6 +91,6 @@ to install it) and the `.venv` inside the folder.
 ## Screenshots (for submission)
 
 Placeholders — add before submitting:
-`screenshots/01-install.png`, `screenshots/02-setup-card.png`,
+`screenshots/01-install.png`, `screenshots/02-free-mode-badge.png`,
 `screenshots/03-starter-pack-graph.png`,
 `screenshots/04-details-window.png`, `screenshots/05-geralt-card.png`.

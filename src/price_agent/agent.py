@@ -8,9 +8,11 @@ a pasted community post (see tools.py evidence guardrail).
 
 Model: OpenRouter, pinned free tools model by default
 (nvidia/nemotron-3.5-super-vl:free, verified in 24 Dec analysis),
-override with OPENROUTER_MODEL in local .env. Key from local .env
-only — never hardcoded, never in chat. Free tier: 20 req/min,
-50/day; loop is step-capped and 429s back off.
+override with OPENROUTER_MODEL in local .env. Priority (v15):
+user's own key in local .env > optional hosted proxy (keys
+server-side, proxy/worker.js) > Free mode (deterministic fallback,
+no dead error). Keys never hardcoded, never in chat. Free tier:
+20 req/min, 50/day; loop is step-capped and 429s back off.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from dataclasses import dataclass, field
 
 from .config import MissingKeyError, optional_key, require_key
 from .llm import DEFAULT_MODEL
+from .proxy import ProxyError, chat_available, chat_via, chat_via_proxy
 from .tools import TOOL_SCHEMAS, AgentTools
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -70,13 +73,20 @@ class OpenRouterClient:
         self._sleep = sleep
 
     def __call__(self, messages: list[dict], tools: list[dict]) -> dict:
-        key = require_key("OPENROUTER_API_KEY")
-        payload = json.dumps({
+        body = {
             "model": self.model, "messages": messages, "tools": tools,
             # 700 (was 1200): shorter answers, faster free-model calls.
             # Tool schemas stay full — trimming them risks breakage.
             "max_tokens": 700, "temperature": 0.2,
-        }).encode()
+        }
+        if not optional_key("OPENROUTER_API_KEY") and \
+                chat_via() == "proxy":
+            try:
+                return chat_via_proxy(body)
+            except ProxyError as exc:
+                raise RuntimeError(str(exc)) from exc
+        key = require_key("OPENROUTER_API_KEY")
+        payload = json.dumps(body).encode()
         delay = 2.0
         for attempt in range(4):
             request = urllib.request.Request(
@@ -104,12 +114,14 @@ def run_agent(goal: str, tools: AgentTools, client=None,
     """Tool-calling loop. `client` is injectable for mock tests."""
     if client is None:
         client = OpenRouterClient()
-        if not optional_key("OPENROUTER_API_KEY"):
+        if not optional_key("OPENROUTER_API_KEY") and not chat_available():
             raise MissingKeyError(
-                "OPENROUTER_API_KEY is not set. Muhammad: copy .env.example "
-                "to .env in the project root and put your own OpenRouter key "
-                "there (never commit .env, never share the key in chat). "
-                "Meanwhile `sweep <part-id>` works without any key.")
+                "Free mode: the agent brain is off (no "
+                "OPENROUTER_API_KEY and no hosted proxy). Everything "
+                "else works without keys — sweep, Starter Pack, fast "
+                "price answers, paste-import, graphs. Unlock the "
+                "brain via the setup card (own free key) or the "
+                "hosted proxy (no key needed).")
     messages: list[dict] = [
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": goal},

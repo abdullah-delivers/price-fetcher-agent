@@ -187,7 +187,9 @@ class TestPublicSweep(unittest.TestCase):
     def test_missing_key_returns_exact_queries(self):
         tools = make_tools()
         with mock.patch.dict(os.environ, {}, clear=True), \
-                mock.patch("price_agent.tools.optional_key", return_value=""):
+                mock.patch("price_agent.tools.optional_key", return_value=""), \
+                mock.patch("price_agent.tools.proxy_configured",
+                           return_value=False):
             result = tools.check_community_posts("rx-580-8gb")
         self.assertIn("EXA_API_KEY", result["error"])
         queries = result["queries_would_run"]

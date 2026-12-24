@@ -34,6 +34,7 @@ from .chart import load_history, render_chart_html
 from .config import MissingKeyError, optional_key, save_keys
 from .graphs import bucket_bars_svg, distribution_svg, starter_bars_svg
 from .pricing import CONDITIONS, SOURCES
+from .proxy import chat_via, mode_info, save_proxy_url
 from .store import PriceStore
 from .tools import AgentTools
 
@@ -334,13 +335,12 @@ class _Handler(BaseHTTPRequestHandler):
         })
 
     def _status(self) -> None:
-        # Booleans ONLY — key values never leave .env.
-        self._send_json(200, {
-            "openrouter_key_set": bool(optional_key("OPENROUTER_API_KEY")),
-            "exa_key_set": bool(optional_key("EXA_API_KEY")),
-            "part_count": len(CATALOG),
-            "categories": list(CATEGORY_ORDER),
-        })
+        # Mode badge + booleans ONLY — key values never leave .env.
+        # v15: own keys > hosted proxy > Free mode (keyless-first).
+        payload = mode_info()
+        payload["part_count"] = len(CATALOG)
+        payload["categories"] = list(CATEGORY_ORDER)
+        self._send_json(200, payload)
 
     def _verdict(self, query: dict) -> None:
         part = self._part(query.get("part_id"))
@@ -490,18 +490,25 @@ class _Handler(BaseHTTPRequestHandler):
             with self._lock, _session(self._db) as (tools, _store):
                 result = run_agent(goal, tools, max_steps=5)
         except MissingKeyError:
-            self._send_json(200, {
-                "error":
-                    "OpenRouter key is not set, so the agent brain "
-                    "cannot run. Paste a free key in the setup card "
-                    "at the top of this page (or add "
-                    "OPENROUTER_API_KEY to the .env file). Simple "
-                    "price questions, "
-                    "sweep, community check and import still work "
-                    "without it.",
-                "mode": "llm", "elapsed_ms": elapsed_ms()})
+            # v15 Free mode: complex goal, brain off — deterministic
+            # fallback + unlock hint, never a dead error.
+            from .fastpath import free_mode_fallback
+            with self._lock, _session(self._db) as (tools, store):
+                payload = free_mode_fallback(tools, store, goal)
+            payload["elapsed_ms"] = elapsed_ms()
+            self._send_json(200, add_graph(payload))
             return
         except RuntimeError as exc:  # e.g. OpenRouter HTTP error / 429
+            if chat_via() == "proxy" and \
+                    not optional_key("OPENROUTER_API_KEY"):
+                # Hosted proxy down/limit: honest Free-mode fallback.
+                from .fastpath import free_mode_fallback
+                with self._lock, _session(self._db) as (tools, store):
+                    payload = free_mode_fallback(
+                        tools, store, goal, reason="proxy-down")
+                payload["elapsed_ms"] = elapsed_ms()
+                self._send_json(200, add_graph(payload))
+                return
             self._send_json(200, {
                 "error":
                     f"The agent could not finish: {exc}. "
@@ -563,7 +570,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(200, result)
 
     def _setup_keys(self, body: dict) -> None:
-        # First-run setup card (v14): save free API keys to the local
+        # Optional unlock card (v15): save free API keys / proxy URL
         # .env only. Localhost-only server; values are validated
         # loosely, never echoed in the response, never logged.
         values: dict[str, str] = {}
@@ -581,16 +588,36 @@ class _Handler(BaseHTTPRequestHandler):
                     "That does not look like a key — paste the whole "
                     "key with no spaces, or leave the box empty.")
             values[env_name] = key
-        if not values:
-            raise _BadRequest("Paste at least one key, or close setup "
-                              "— the app also works without keys.")
+        proxy_raw = body.get("proxy_url")
+        proxy_url_value = ""
+        if proxy_raw is not None and not (
+                isinstance(proxy_raw, str) and not proxy_raw.strip()):
+            if not isinstance(proxy_raw, str):
+                raise _BadRequest("proxy_url must be text")
+            proxy_url_value = proxy_raw.strip()
+        if not values and not proxy_url_value:
+            raise _BadRequest("Paste at least one key or a proxy URL, "
+                              "or close setup — the app works without "
+                              "keys in Free mode.")
+        saved = sorted(values)
         with self._lock:
-            status = save_keys(values)
-        self._send_json(200, {
-            "saved": sorted(values),
+            status = save_keys(values) if values else {
+                "OPENROUTER_API_KEY":
+                    bool(optional_key("OPENROUTER_API_KEY")),
+                "EXA_API_KEY": bool(optional_key("EXA_API_KEY"))}
+            if proxy_url_value:
+                try:
+                    save_proxy_url(proxy_url_value)
+                except ValueError as exc:
+                    raise _BadRequest(str(exc))
+                saved.append("PRICE_PROXY_URL")
+        payload = mode_info()
+        payload.update({
+            "saved": saved,
             "openrouter_key_set": status["OPENROUTER_API_KEY"],
             "exa_key_set": status["EXA_API_KEY"],
         })
+        self._send_json(200, payload)
 
 
 # The single page. Embedded so the UI works offline with zero assets.
@@ -653,6 +680,19 @@ main{display:grid;grid-template-columns:300px minmax(0,1fr);gap:16px;padding:18p
 .card h2 .accent{color:var(--yellow)}
 .card h3{margin:14px 0 8px;font-size:15px;color:var(--yellow-soft)}
 .setup-card{border:2px solid var(--yellow)}
+.mode-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;
+  justify-content:space-between;margin-bottom:16px;padding:12px 16px;
+  background:linear-gradient(90deg,rgba(217,35,35,.18),rgba(255,210,31,.10));
+  border:1.5px solid var(--yellow);border-radius:var(--radius)}
+.mode-badge{font-weight:800;font-size:15px;color:var(--yellow-soft)}
+.mode-badge .dot{display:inline-block;width:10px;height:10px;border-radius:50%;
+  background:#35d07f;margin-right:8px;box-shadow:0 0 8px #35d07f}
+.unlock-link{background:none;border:none;color:var(--yellow);cursor:pointer;
+  font-weight:700;font-size:14px;text-decoration:underline;padding:8px 4px;
+  min-height:40px}
+.unlock-link:hover{color:var(--yellow-soft)}
+.cc-note{margin:12px 0 0;padding:10px 14px;border:1.5px solid #d99a00;
+  border-radius:10px;background:#fff8e1;color:#5c4300;font-size:14px}
 #setupMsg{min-height:22px;color:var(--yellow-soft);font-size:14px;font-weight:700}
 .lede{color:var(--muted);font-size:14px;margin:0 0 6px;max-width:72ch}
 .muted{color:var(--muted);font-size:14px}
@@ -1051,14 +1091,26 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
   </section>
 
   <div>
+    <div class="mode-bar" aria-label="App mode">
+      <span class="mode-badge" id="modeBadge"><span class="dot"></span><span id="modeLabel">Free mode — no keys needed</span></span>
+      <button type="button" class="unlock-link" id="btnUnlock">Unlock AI brain + Facebook search</button>
+    </div>
+
     <section class="card setup-card" id="setupCard" style="--d:0s;display:none"
-      aria-label="First-run setup">
-      <h2>Welcome — <span class="accent">2-minute setup (keys optional)</span></h2>
-      <p class="lede">The app already works without keys: store sweep,
-      paste-import and fast saved-price answers. Add two <b>free</b>
-      keys to unlock the agent brain and Facebook/community search.
+      aria-label="Optional unlock setup">
+      <h2>Unlock — <span class="accent">optional, Free mode already works</span></h2>
+      <p class="lede">No keys are needed: store sweep, Starter Pack,
+      fast price answers, paste-import and graphs work in
+      <b>Free mode</b>. Unlock adds the agent brain and
+      Facebook/community search — either through the
+      <b>hosted proxy (no key needed at all)</b> when it is
+      configured, or with your own two <b>free</b> keys below.
       Keys are saved only in the local <b>.env</b> file on this
       computer — never uploaded, never shown again.</p>
+      <label for="setupProxy">Hosted proxy URL — no keys needed
+        (filled automatically when the host ships it)</label>
+      <input id="setupProxy" type="url" autocomplete="off"
+        placeholder="https://price-fetcher-proxy.example.workers.dev">
       <label for="setupOpenRouter">OpenRouter key — the agent brain
         (<a href="https://openrouter.ai/keys" target="_blank"
         rel="noopener noreferrer">get a free key</a>)</label>
@@ -1070,16 +1122,18 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
       <input id="setupExa" type="password" autocomplete="off"
         placeholder="Paste Exa key (or leave empty)">
       <div class="actions">
-        <button class="action yellow" id="btnSetupSave">Save keys</button>
-        <button class="action ghost" id="btnSetupSkip">Skip — use without keys</button>
+        <button class="action yellow" id="btnSetupSave">Save</button>
+        <button class="action ghost" id="btnSetupSkip">Close — stay in Free mode</button>
       </div>
       <div id="setupMsg" role="status"></div>
     </section>
 
     <section class="card" style="--d:.05s" aria-label="Starter pack">
       <h2>Starter Pack — <span class="accent">14 basics most people start from</span></h2>
-      <p class="lede">One press checks live stores + public community listings
-      for all 14. A few minutes, progress shown, cancel any time.
+      <p class="lede">One press checks live stores for all 14 — plus
+      public community listings when unlocked (hosted proxy or own
+      key); in Free mode the community step is skipped with a note.
+      A few minutes, progress shown, cancel any time.
       Click a row to open that part's details window.</p>
       <div class="actions">
         <button class="action yellow big" id="btnStarterPack">Check Starter Pack</button>
@@ -1135,7 +1189,8 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
       <p class="fast-hint"><b>Fast price lookup ⚡</b> — simple questions
       like “price of 2600x” or “rx 580 8gb price” answer in seconds from
       saved data. Comparisons and recommendations use the agent brain
-      (free model, can take a minute).</p>
+      (free model via hosted proxy or own key; in Free mode you get
+      a deterministic answer instead — never a dead error).</p>
       <div class="actions">
         <button class="action yellow" id="btnGoal">Ask Agent</button>
       </div>
@@ -1305,6 +1360,7 @@ let starterStatus = {};
 let starterPrev = {};
 let starterFlash = new Set();
 let packRunning = false;
+let appStatus = {};
 let packCancel = false;
 
 function esc(value) {
@@ -1400,46 +1456,50 @@ async function loadParts() {
 }
 async function loadStatus() {
   const s = await api("/api/status");
-  // Key status lives discreetly in the footer (booleans only).
-  $("keyStatus").textContent =
-    " · OpenRouter: " + (s.openrouter_key_set ? "set" : "not set") +
-    " · Exa: " + (s.exa_key_set ? "set" : "not set");
+  appStatus = s || {};
+  // v15 mode badge: Free mode / Connected (proxy) / Your keys active.
+  $("modeLabel").textContent =
+    s.mode_label || "Free mode — no keys needed";
+  $("btnUnlock").style.display =
+    s.mode === "keyless" ? "" : "none";
+  // Footer keeps the mode, discreetly (booleans/labels only).
+  $("keyStatus").textContent = " · " + (s.mode_label || "Free mode");
   if (s.part_count) $("partsCount").textContent = "(" + s.part_count + ")";
-  // First-run setup card: show only while a key is missing and the
-  // user has not skipped it on this browser.
-  const skipped = localStorage.getItem("pf-setup-skipped") === "1";
-  $("setupCard").style.display =
-    (!s.openrouter_key_set || !s.exa_key_set) && !skipped ? "" : "none";
+  // Setup card is optional unlock only — never auto-shown/nagging.
 }
+$("btnUnlock").addEventListener("click", () => {
+  const card = $("setupCard");
+  const show = card.style.display === "none";
+  card.style.display = show ? "" : "none";
+  if (show) card.scrollIntoView({behavior: "smooth"});
+});
 $("btnSetupSkip").addEventListener("click", () => {
-  localStorage.setItem("pf-setup-skipped", "1");
   $("setupCard").style.display = "none";
-  toast("No problem — sweep, import and fast answers work without keys.");
+  toast("Free mode it is — sweep, import and fast answers need no keys.");
 });
 $("btnSetupSave").addEventListener("click", async () => {
   const payload = {
     openrouter_key: $("setupOpenRouter").value.trim(),
-    exa_key: $("setupExa").value.trim()
+    exa_key: $("setupExa").value.trim(),
+    proxy_url: $("setupProxy").value.trim()
   };
-  if (!payload.openrouter_key && !payload.exa_key) {
+  if (!payload.openrouter_key && !payload.exa_key && !payload.proxy_url) {
     $("setupMsg").textContent =
-      "Paste at least one key, or press Skip — the app works without keys.";
+      "Paste a proxy URL or at least one key, or close — Free mode works without keys.";
     return;
   }
-  $("setupMsg").textContent = "Saving to local .env…";
+  $("setupMsg").textContent = "Saving locally…";
   const r = await postJson("/api/setup-keys", payload);
-  // Clear the boxes either way; keys are never shown again.
+  // Clear key boxes either way; keys are never shown again.
   $("setupOpenRouter").value = "";
   $("setupExa").value = "";
   if (r.error) { $("setupMsg").textContent = r.error; return; }
-  localStorage.removeItem("pf-setup-skipped");
   $("setupMsg").textContent =
-    "Saved ✓ Keys active now — no restart needed. Run Check Starter Pack!";
-  toast("Keys saved locally. Agent brain + community search unlocked.");
+    "Saved ✓ " + (r.mode_label || "Unlocked") +
+    " — no restart needed. Run Check Starter Pack!";
+  toast("Saved locally. " + (r.mode_label || "Unlocked") + ".");
   await loadStatus();
-  if (r.openrouter_key_set && r.exa_key_set) {
-    setTimeout(() => { $("setupCard").style.display = "none"; }, 2500);
-  }
+  setTimeout(() => { $("setupCard").style.display = "none"; }, 2500);
 });
 document.querySelectorAll(".quick-chip").forEach(chip => {
   chip.addEventListener("click", async () => {
@@ -1748,7 +1808,8 @@ async function runStarterPack() {
   const failureDetails = [];
   const partOutcomes = {};
   $("starterComplete").innerHTML = "";
-  let exaNoteShown = false;
+  let communitySkipped = false;
+  let communitySkipNote = "";
   try {
     for (let i = 0; i < pack.length; i++) {
       const part = pack[i];
@@ -1803,44 +1864,44 @@ async function runStarterPack() {
         renderStarter();
         break;
       }
-      setStarterStatus(part.id, "Checking community…", "running");
-      setPackProgress(doneSteps, totalSteps,
-        "Checking " + (i + 1) + "/" + pack.length + " — " +
-        part.name + " (community…)");
-      try {
-        const comm = await postJson("/api/check-community",
-          {part_id: part.id});
-        if (comm.error) {
-          if (/EXA_API_KEY/i.test(comm.error)) {
-            if (!exaNoteShown) {
-              exaNoteShown = true;
-              resultBox($("starterNote"),
-                "Community check skipped: Exa key is not set in .env, " +
-                "so OLX/Daraz/Reddit prices were not searched. Store " +
-                "prices above are still live. Add EXA_API_KEY and run " +
-                "again to fill the community column.", true);
-              failures.push("Community (all parts): Exa key not set");
-              failureDetails.push({part: "All parts",
-                store: "Community", error: "Exa key not set"});
-            }
-            communityFailed = true;
-            rowNotes.push("community skipped (no Exa key)");
-          } else {
+      if (appStatus.search_via === "keyless") {
+        // Free mode: stores only, community skipped with a note in
+        // the completion card — not a failure, no wasted calls.
+        communitySkipped = true;
+        communitySkipNote =
+          "Community search skipped in Free mode — store prices " +
+          "above are live. Unlock AI brain + Facebook search " +
+          "(hosted proxy needs no key) to fill the community column.";
+        rowNotes.push("community skipped (Free mode)");
+      } else {
+        setStarterStatus(part.id, "Checking community…", "running");
+        setPackProgress(doneSteps, totalSteps,
+          "Checking " + (i + 1) + "/" + pack.length + " — " +
+          part.name + " (community…)");
+        try {
+          const comm = await postJson("/api/check-community",
+            {part_id: part.id});
+          if (comm.error && comm.skipped) {
+            communitySkipped = true;
+            communitySkipNote =
+              "Community search skipped: " + comm.error;
+            rowNotes.push("community skipped");
+          } else if (comm.error) {
             communityFailed = true;
             rowNotes.push("community: " + comm.error);
             failures.push(part.name + " community: " + comm.error);
             failureDetails.push({part: part.name, store: "community",
               error: comm.error});
+          } else {
+            savedOffers += (comm.saved || []).length;
           }
-        } else {
-          savedOffers += (comm.saved || []).length;
+        } catch (e) {
+          communityFailed = true;
+          rowNotes.push("community: " + e.message);
+          failures.push(part.name + " community: " + e.message);
+          failureDetails.push({part: part.name, store: "community",
+            error: e.message});
         }
-      } catch (e) {
-        communityFailed = true;
-        rowNotes.push("community: " + e.message);
-        failures.push(part.name + " community: " + e.message);
-        failureDetails.push({part: part.name, store: "community",
-          error: e.message});
       }
       doneSteps++;
       checked++;
@@ -1849,7 +1910,7 @@ async function runStarterPack() {
       await loadStarter();
       setStarterStatus(part.id,
         rowNotes.length ? "Done — " + rowNotes.join("; ") : "Done",
-        rowNotes.length ? "failed" : "done");
+        (storeFailed || communityFailed) ? "failed" : "done");
       setPackProgress(doneSteps, totalSteps,
         "Checked " + checked + "/" + pack.length + " — " + part.name);
     }
@@ -1864,7 +1925,9 @@ async function runStarterPack() {
     savedOffers + " offer(s) saved during this run.";
   renderStarterComplete({checked: checked, total: pack.length,
     savedOffers: savedOffers, failures: failureDetails,
-    cancelled: packCancel, parts: pack, outcomes: partOutcomes});
+    cancelled: packCancel, parts: pack, outcomes: partOutcomes,
+    communitySkipped: communitySkipped,
+    communitySkipNote: communitySkipNote});
   setPackProgress(doneSteps, totalSteps,
     verb + " — " + checked + "/" + pack.length + " checked.");
   toast(verb + ": " + checked + "/" + pack.length + " parts checked.",
@@ -2106,8 +2169,7 @@ function renderStarterComplete(run) {
       <div>
         <div class="cc-kicker">Price Fetcher Agent · Run Report</div>
         <div class="cc-title">${title}</div>
-        <p class="cc-sub">All ${run.total} basics checked across stores
-        and community. Prices saved, verdicts and charts refreshed.</p>
+        <p class="cc-sub">All ${run.total} basics checked across stores${run.communitySkipped ? "" : " and community"}. Prices saved, verdicts and charts refreshed.</p>
         <div class="cc-dots">${dots}</div>
       </div>
     </div>
@@ -2119,6 +2181,7 @@ function renderStarterComplete(run) {
       <div class="cc-stat cc-dark"><span class="cc-ic">✓</span>
         <b>0</b><span class="cc-label">Prices guessed</span></div>
     </div>
+    ${run.communitySkipped ? `<p class="cc-note">${esc(run.communitySkipNote || "Community search skipped in Free mode.")}</p>` : ""}
     ${starterGraphSvg ? `<div class="cc-graph">${starterGraphSvg}</div>` : ""}
     ${run.failures.length ? `<details class="cc-skipped">
       <summary>Skipped pages (${run.failures.length}) — grouped, tap to view</summary>
@@ -2372,7 +2435,9 @@ $("btnCommunity").addEventListener("click", () => {
       else setStatus("Community check done: saved " +
         ((data.saved || []).length) + " new asking price(s), rejected " +
         ((data.rejected || []).length) + " (no verbatim price / no exact match).");
-      toast(data.error || "Community check done.", !!data.error);
+      toast(data.skipped ? "Community search skipped — Free mode. Paste-import still works."
+        : (data.error || "Community check done."),
+        !!data.error && !data.skipped);
       await refreshPart();
     });
 });

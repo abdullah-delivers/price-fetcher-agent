@@ -68,7 +68,9 @@ class TestToolValidation(unittest.TestCase):
     def test_search_without_key_no_fake_results(self):
         from unittest import mock
         with mock.patch("price_agent.tools.optional_key",
-                        return_value=""):
+                        return_value=""), \
+                mock.patch("price_agent.tools.search_via",
+                           return_value="keyless"):
             result = make_tools().search_web("RX 580 8GB price Pakistan")
         self.assertEqual(result["results"], [])
         self.assertIn("EXA_API_KEY", result["error"])

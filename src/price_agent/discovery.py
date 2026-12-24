@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .config import optional_key, require_key
+from .config import MissingKeyError, optional_key
+from .proxy import search_available
 
 # Pakistan retailer domains discovery will be filtered to (later step).
 RETAILER_DOMAINS: tuple[str, ...] = (
@@ -46,15 +47,18 @@ class DiscoveryClient:
         return "EXA_API_KEY" if self.provider == "exa" else "TAVILY_API_KEY"
 
     def search(self, query: str, max_results: int = 8) -> list[SearchResult]:
-        require_key(self._key_name)  # clear "key not set" error first
+        # v15: own key OR hosted proxy; tools.search_web reports
+        # Free-mode skip honestly when neither is available.
         from .store import PriceStore
         from .tools import AgentTools
         with PriceStore(":memory:") as store:
             result = AgentTools(store).search_web(query, max_results=max_results)
         if "error" in result:
+            if result.get("skipped"):
+                raise MissingKeyError(result["error"])
             raise RuntimeError(result["error"])
         return [SearchResult(r["title"], r["url"], r["snippet"])
                 for r in result["results"]]
 
     def is_configured(self) -> bool:
-        return bool(optional_key(self._key_name))
+        return search_available()  # own key or hosted proxy (v15)

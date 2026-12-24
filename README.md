@@ -11,14 +11,15 @@ price is extracted verbatim from a fetched page or a pasted post.
 ## Install in 2 minutes (anyone)
 
 **Option A — zip (Windows, no commands):**
-1. Download `price-fetcher-agent-v14.zip`, right-click → **Extract All**.
+1. Download `price-fetcher-agent-v15.zip`, right-click → **Extract All**.
 2. Open the folder, double-click **`install.bat`** — it checks Python
    (asks before installing 3.12 via winget), sets up `.venv` + `.env`,
    adds a Desktop shortcut, and launches the app in your browser.
-3. First run shows a **setup card**: paste free
-   [OpenRouter](https://openrouter.ai/keys) /
-   [Exa](https://dashboard.exa.ai/api-keys) keys (optional — sweep,
-   paste-import and fast answers work without), or press **Skip**.
+3. **No keys needed.** The app opens in **Free mode** (store sweep,
+   Starter Pack, fast answers, paste-import, graphs) — or
+   **Connected** with AI brain + Facebook search when the hosted
+   proxy is shipped. Own free keys are optional via
+   **Unlock AI brain + Facebook search**.
 4. Press **Check Starter Pack**.
 
 **Option B — git clone (Windows/Mac/Linux):**
@@ -110,10 +111,16 @@ RX 570/580 / GTX 1050 are mostly used market; RTX 5060 Ti is new).
 
 See **Install in 2 minutes** at the top and [INSTALL.md](INSTALL.md).
 Python >= 3.11, stdlib-only, no third-party dependencies.
-`sweep`, `import-post`, catalog/demo/check/chart and tests need no
-keys. Free OpenRouter/Exa keys are optional and can be pasted into
-the first-run setup card (saved to local `.env` only, never
-committed, never shared in chat).
+Everything works **keyless-first (Free mode, v15)**: store sweep,
+Starter Pack (stores; community step skipped with a note), fast
+price/profile answers, verdicts/graphs/charts, paste-import,
+alerts, history. Unlock order per service: **your own free keys >
+hosted proxy > Free mode**. The optional hosted proxy
+([proxy/README.md](proxy/README.md)) lets the host deploy once on
+Cloudflare with keys as server-side secrets, so end users never
+create/paste keys; the app only knows the public `workers.dev`
+URL in `proxy_url.txt` (empty until deployed). Own keys paste
+into the Unlock card (local `.env` only, never committed).
 
 ## Assignment summary (IEC Agentic AI)
 
@@ -135,8 +142,10 @@ compare_prices, make_chart, price_alert, watchlist, sources) →
 `store.py` (SQLite) + `graphs.py`/`chart.py` (SVG) + `ui.py`
 (localhost web UI, double-click `start-agent.bat`).
 
-**Keys:** paste free keys into the setup card, or copy
-`.env.example` to `.env`. Keys are never committed.
+**Keys:** none needed. Free mode by default; hosted proxy
+(`proxy/worker.js`, keys server-side only) or own free keys via
+the Unlock card unlock the brain + Facebook search. Keys are
+never committed and never shipped in the app.
 
 **Facebook/community legal limits:** public-indexed snippets only
 (8 bounded Exa queries/part, Facebook-first in v13). No scraping
@@ -147,11 +156,18 @@ paste-import (Import Post tab, quick source chips).
 **Screenshots:** _placeholder — add UI / completion-card / graph
 screenshots here for submission._
 
-## User interface — no commands (v14 easy install, 25 Dec 2026)
+## User interface — no commands (v15 keyless-first, 25 Dec 2026)
 
-v14: one-double-click `install.bat`/`install.sh`, first-run setup
-card for free keys (saved to local .env, active without restart),
-Desktop shortcut, INSTALL.md. v13 below.
+v15: **Free mode first-class** — mode badge ("Free mode — no keys
+needed" / "Connected — AI + Facebook search on, no keys needed" /
+"Your keys active"), optional Unlock card (proxy URL or own keys,
+never auto-nagging), Starter Pack community step skipped with a
+completion-card note in Free mode, complex questions get a
+deterministic fallback + unlock hint. Optional hosted proxy in
+`proxy/` (Cloudflare Worker: `/search`, `/chat`, `/health`,
+per-IP daily caps 60/30, free-model allowlist, localhost CORS).
+v14: one-double-click `install.bat`/`install.sh`, Desktop
+shortcut, INSTALL.md. v13 below.
 
 v13: Facebook-first community sweep (Marketplace/groups/city
 queries), graph-based results everywhere (summary bars, modal
@@ -289,8 +305,9 @@ searches per part). It takes a few minutes; a progress bar shows
 the current step. A store blocking us (e.g. 403), an Exa error, or
 one part failing never stops the pack — the failure is written in
 that part's row and listed plainly at the end, and the rest keep
-going. If the Exa key is not set, the store sweep still runs and a
-single note explains the community column could not be searched.
+going. In Free mode (no own Exa key, no hosted proxy) the store
+sweep still runs, the community step is skipped, and the
+completion card carries one clear note — not a failure wall.
 
 The summary table is there on page load from your saved prices and
 updates live during the run: Part | Lowest store/dealer | Lowest
@@ -312,15 +329,17 @@ What each button does:
   history table, and chart.
 - **Ask Agent (full market check)**: the LLM agent plans and uses its
   tools (search, fetch, extract, compare, chart) for the selected
-  part. Takes about a minute; a spinner shows while it runs. Needs
-  the OpenRouter key in `.env`.
+  part. Takes about a minute; a spinner shows while it runs. Uses
+  own OpenRouter key or the hosted proxy; in Free mode it returns
+  a deterministic answer + unlock hint instead.
 - **Sweep Stores (live)**: politely fetches the saved store pages for
   the part and re-computes the verdict from verbatim page prices.
 - **Sweep Snapshot (dry-run)**: same verdict from the saved 24 Dec
   2026 store snapshot, no fetching — for a quick offline look.
 - **Check Community (OLX/Daraz/Reddit)**: searches publicly indexed
-  OLX/Daraz/Reddit/public FB/public Insta listings via Exa and saves
-  only verbatim, exact-match asking prices. Needs the Exa key.
+  OLX/Daraz/Reddit/public FB/public Insta listings via Exa (own
+  key or hosted proxy) and saves only verbatim, exact-match
+  asking prices. Skipped honestly in Free mode.
 - **Refresh Summary / View details**: reloads the compact summary; View details opens the separate window with verdict buckets, offers, dark chart and history.
 - **Ask the agent anything**: free-text box. Simple price questions
   ("price of 2600x") answer fast from saved data; comparisons and
@@ -343,9 +362,9 @@ out-of-stock evidence flagged, not hidden. Fewer than 3 stores in a
 bucket shows an honest "insufficient data" — no price is guessed.
 
 Safety: the UI binds **127.0.0.1 only** (your own computer, never the
-network). The footer shows only whether each key is *set* or *not
-set* — key values stay in `.env` and are never displayed or sent to
-the browser. Updating: extract a newer zip over this folder and
+network). The mode badge/footer show only the mode label — key
+values stay in `.env` (or server-side in the proxy) and are never
+displayed or sent to the browser. Updating: extract a newer zip over this folder and
 choose **Yes to All**; `.env` is not in the zip, so your keys and
 price history stay untouched.
 
@@ -437,7 +456,7 @@ Muhammad supplies the exact group/handle. `sources` CLI lists them.
 
 | Route | Sources | How |
 |---|---|---|
-| Automatic (needs EXA key) | OLX, Daraz, Reddit, **public** FB posts, **public** Insta seller pages | `check-community <part-id>` / agent tool `check_community_posts`: site-restricted search-API queries over pages search engines already indexed. Snippet price must be verbatim + exact-match before saving; asking ≠ sold; >30 days = stale evidence only. No direct OLX/Daraz scraping (their terms ban it). |
+| Automatic (own EXA key or hosted proxy) | OLX, Daraz, Reddit, **public** FB posts, **public** Insta seller pages | `check-community <part-id>` / agent tool `check_community_posts`: site-restricted search-API queries over pages search engines already indexed. Snippet price must be verbatim + exact-match before saving; asking ≠ sold; >30 days = stale evidence only. No direct OLX/Daraz scraping (their terms ban it). |
 | Paste / screenshot import | PPG, PPG Buy & Sell, PC Garage, Graphics Card group, Marketplace, WhatsApp groups, private Insta, console FB groups | Muhammad copies posts (he is the member) into `data/inbox/*.txt` — one post or many separated by `---`, optional `Source:/Group:/Date:/Seller:` headers, filename prefix sets platform (`fb-…`, `insta-…`, `whatsapp-…`) — then `import-inbox`. Screenshots: paste the OCR text; images left in the inbox are reported pending-OCR, never guessed. |
 | API-if-admin only | Discord servers, Reddit API | Discord bot only if a server admin invites it; Reddit closed new API access 31 Oct 2026 (only pre-approved credentials work). |
 | Never | Private FB/Insta groups, Marketplace feed, WhatsApp groups | No scraping, no fake accounts/self-bots, no login-wall bypass, **never automating Muhammad's personal FB/Insta/WhatsApp** — Meta removed the Groups API (Apr 2024) and bans automated collection even logged-in; enforcement risks checkpoint/restriction/disable of *his* account. |
