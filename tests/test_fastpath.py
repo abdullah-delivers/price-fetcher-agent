@@ -117,9 +117,8 @@ class TestRouter(unittest.TestCase):
                 self.assertGreaterEqual(len(route["candidates"]), 2)
         for goal in (
             "6800 xt 8gb price",  # wrong VRAM stated
-            "compare 6800 xt vs 3070",
-            "rx 580 8gb and 6800 xt price",  # two parts named
-            "6800 xt 3070 price",            # two parts named
+            "compare 6800 xt vs 3070",  # no price wording -> LLM
+            "6800 xt 3070 price",            # two parts, no separator
         ):
             with self.subTest(goal=goal):
                 self.assertEqual(classify_goal(goal)["route"], "llm")
@@ -381,7 +380,7 @@ class TestFastEndpoint(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data["mode"], "fast-live")
         self.assertIn("No saved prices", data["answer"])
-        self.assertTrue(any("Exa" in f for f in data["failures"]))
+        self.assertIn("all tech stores", data["answer"])
         self.assertIn("elapsed_ms", data)
 
     def test_v9_6800xt_question_fast_without_any_keys(self):
@@ -396,13 +395,12 @@ class TestFastEndpoint(unittest.TestCase):
         self.assertEqual(data["part_id"], "rx-6800-xt-16gb")
         self.assertNotIn("error", data)
         self.assertIn("No saved prices", data["answer"])
-        self.assertIn("EXA_API_KEY", data["answer"])
-        self.assertIn("Free mode", data["answer"])
+        self.assertIn("all tech stores", data["answer"])
+        self.assertIn("login-walled", data["answer"])
         self.assertIn("Unlock AI brain + Facebook search",
                       data["answer"])
         self.assertIn("Components picker", data["answer"])
         self.assertIn("Import Post", data["answer"])
-        self.assertTrue(any("Exa" in f for f in data["failures"]))
 
     def test_v10_about_6800xt_fast_profile_without_keys(self):
         with mock.patch("price_agent.fastpath.optional_key",

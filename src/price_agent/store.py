@@ -62,6 +62,14 @@ CREATE TABLE IF NOT EXISTS imported_posts (
     origin TEXT NOT NULL DEFAULT '',
     imported_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sweep_cache (
+    part_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    day TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (part_id, kind, day)
+);
 CREATE TABLE IF NOT EXISTS verdicts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     part_id TEXT NOT NULL,
@@ -108,6 +116,30 @@ class PriceStore:
                 self.conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'store'"
                 )
+
+    # ---- sweep cache (v19): one direct/store search per part
+    # per day, so repeated questions never hammer stores/Reddit.
+    def cache_get(self, part_id: str, kind: str, day: str):
+        row = self.conn.execute(
+            "SELECT payload FROM sweep_cache WHERE part_id=? "
+            "AND kind=? AND day=?", (part_id, kind, day)).fetchone()
+        if row is None:
+            return None
+        try:
+            import json
+            return json.loads(row["payload"])
+        except ValueError:
+            return None
+
+    def cache_put(self, part_id: str, kind: str, day: str,
+                  payload) -> None:
+        import json
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sweep_cache "
+            "(part_id, kind, day, payload, created_at) "
+            "VALUES (?,?,?,?,?)",
+            (part_id, kind, day, json.dumps(payload), _now()))
+        self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()

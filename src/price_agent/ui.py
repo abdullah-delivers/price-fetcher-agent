@@ -34,7 +34,7 @@ from .chart import load_history, render_chart_html
 from .config import MissingKeyError, optional_key, save_keys
 from .graphs import (bucket_bars_svg, distribution_svg, family_bars_svg,
                      starter_bars_svg)
-from .pricing import CONDITIONS, SOURCES
+from .pricing import CONDITIONS, SOURCES, clean_seller_label
 from .proxy import chat_via, mode_info, save_proxy_url
 from .store import PriceStore
 from .tools import AgentTools
@@ -119,7 +119,13 @@ def _lowest_offer(verdicts: list[dict], sources: tuple[str, ...]):
                     "price_pkr": offer["price_pkr"],
                     "condition": offer.get("condition", ""),
                     "source": offer.get("source", verdict.get("source", "")),
-                    "store": offer.get("store", ""),
+                    "store": offer.get("display_store")
+                        or clean_seller_label(
+                            offer.get("store", ""),
+                            offer.get("source", ""),
+                            offer.get("url", "")),
+                    "seller_ref": offer.get("seller_ref")
+                        or offer.get("store", ""),
                     "url": offer.get("url", ""),
                 }
     return best
@@ -144,6 +150,10 @@ def starter_pack_summary(tools: AgentTools, store: PriceStore) -> dict:
             "median_pkr": v.get("median_pkr"),
             "lowest_pkr": v.get("lowest_pkr"),
             "lowest_band": v.get("lowest_band"),
+            "n_offers": v.get("n_offers"),
+            "confidence": v.get("confidence"),
+            "range_low_pkr": v.get("range_low_pkr"),
+            "range_high_pkr": v.get("range_high_pkr"),
         } for v in verdicts]
         if any(v.get("status") == "ok" for v in verdicts):
             label = "Good deal possible"
@@ -381,6 +391,7 @@ class _Handler(BaseHTTPRequestHandler):
             handlers = {
                 "/api/sweep": self._sweep,
                 "/api/check-community": self._check_community,
+                "/api/check-variant": self._check_variant,
                 "/api/import-post": self._import_post,
                 "/api/agent": self._agent,
                 "/api/alert": self._alert,
@@ -407,14 +418,26 @@ class _Handler(BaseHTTPRequestHandler):
         with self._lock, _session(self._db) as (tools, _store):
             # Chart is served live by /chart; no file write needed.
             result = tools.sweep(part.id, limit=limit, dry_run=dry_run,
-                                 make_chart=False)
+                                 make_chart=False,
+                                 force=bool(body.get("force")))
         self._send_json(200, result)
 
     def _check_community(self, body: dict) -> None:
         part = self._part(body.get("part_id"))
         with self._lock, _session(self._db) as (tools, _store):
-            result = tools.check_community_posts(part.id)
+            result = tools.check_community_posts(
+                part.id, force=bool(body.get("force")))
         # Missing-Exa-key payload is helpful info, shown in the UI.
+        self._send_json(200, result)
+
+    def _check_variant(self, body: dict) -> None:
+        # v19 per-row / check-all family buttons: bounded live
+        # check for ONE variant; the page loops shown variants
+        # sequentially with progress and stops on upstream_error.
+        part = self._part(body.get("part_id"))
+        from .fastpath import check_one_variant
+        with self._lock, _session(self._db) as (tools, store):
+            result = check_one_variant(tools, store, part.id)
         self._send_json(200, result)
 
     def _import_post(self, body: dict) -> None:
@@ -956,6 +979,12 @@ footer{padding:6px 20px 30px;font-size:13px;max-width:1280px;margin:0 auto}
 .followup-chip{border:1px solid #f5b800;background:transparent;color:#ffd21f;
 border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
 .followup-chip:hover{background:#f5b800;color:#17171b}
+.family-checks{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;align-items:center}
+.family-note{color:var(--muted);font-size:13px;margin-top:10px;line-height:1.5}
+.check-chip{border:1px solid var(--red);background:transparent;color:#ffb3b3;
+  border-radius:999px;padding:6px 12px;cursor:pointer;font-weight:700}
+.check-chip:hover:not(:disabled){background:var(--red);color:#fff}
+.check-chip:disabled{opacity:.45;cursor:wait}
 .import-chips{display:flex;gap:7px;flex-wrap:wrap;margin:10px 0}
 .import-chip{border:1.5px solid var(--line);background:var(--panel2);color:var(--text);
   border-radius:999px;padding:7px 13px;font:650 12.5px inherit;cursor:pointer;transition:.2s}
@@ -1198,13 +1227,14 @@ border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
       <p class="muted" id="partMeta" style="margin:0"></p>
       <div class="actions">
         <button class="action yellow" id="btnAgent">Ask Agent (full market check)</button>
-        <button class="action" id="btnSweepLive">Sweep Stores (live)</button>
+        <button class="action" id="btnSweepLive">Sweep Stores (live — all tech stores)</button>
         <button class="action" id="btnSweepDry">Sweep Snapshot (dry-run)</button>
         <button class="action" id="btnCommunity">Check Community (Facebook/Reddit/OLX/Daraz)</button>
         <button class="action ghost" id="btnRefresh">Refresh Summary</button>
         <button class="action yellow" id="btnViewDetails">View details</button>
       </div>
       <div id="statusLine" role="status"></div>
+      <div id="storeDiag" aria-label="Store search diagnostics"></div>
       <div id="communityDiag" aria-label="Community search diagnostics"></div>
       <div id="partSummary" aria-label="Price summary"></div>
     </section>
@@ -1396,11 +1426,37 @@ let starterFlash = new Set();
 let packRunning = false;
 let appStatus = {};
 let packCancel = false;
+let lastFamilyGoal = "";
+let lastFamilyVariants = [];
 
 function esc(value) {
   return String(value == null ? "" : value)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function cleanSeller(store, source) {
+  const labels = {"community-fb": "Facebook post",
+    "community-insta": "Instagram post",
+    "community-reddit": "Reddit post",
+    "community-olx": "OLX listing",
+    "community-daraz": "Daraz listing",
+    "community-whatsapp": "WhatsApp post",
+    "community-discord": "Discord post",
+    "community-forum": "Forum post",
+    "community": "Community listing"};
+  if (labels[source]) return labels[source];
+  const name = String(store || "");
+  if (name.indexOf("seller #") !== -1) {
+    const low = name.toLowerCase();
+    if (low.indexOf("olx") !== -1) return "OLX listing";
+    if (low.indexOf("daraz") !== -1) return "Daraz listing";
+    if (low.indexOf("facebook") !== -1) return "Facebook post";
+    if (low.indexOf("reddit") !== -1) return "Reddit post";
+    if (low.indexOf("instagram") !== -1) return "Instagram post";
+    const head = name.split(" seller #")[0].trim();
+    return head ? head + " seller" : "Community listing";
+  }
+  return name || "unknown seller";
 }
 function rs(value) {
   if (value == null || isNaN(value)) return "—";
@@ -1552,7 +1608,8 @@ function offerRow(o, flag, extra) {
     ? '<a href="' + esc(o.url) + '" target="_blank" rel="noopener noreferrer">open</a>'
     : "—";
   return '<tr class="' + (flag ? "flagged" : "") + (extra ? " extra-row" : "") + '">' +
-    "<td>" + esc(o.store) +
+    '<td title="' + esc(o.seller_ref || o.store || "") + '">' +
+      esc(o.display_store || cleanSeller(o.store, o.source)) +
       (flag ? ' <span class="flag">' + esc(flag) + "</span>" : "") +
       (o.title ? '<span class="offer-title" title="' + esc(o.title) +
         '">' + esc(o.title) + "</span>" : "") + "</td>" +
@@ -1603,7 +1660,7 @@ function renderVerdicts(data) {
     const ok = v.status === "ok";
     const head = "<h3>" + esc(v.condition) + " · " + esc(v.source) +
       '<span class="chip' + (ok ? " ok" : " grey") + '">' +
-      esc(ok ? "verdict" : "insufficient data") + "</span></h3>";
+      esc(ok ? "verdict" : (v.confidence === "low" ? "low confidence" : v.confidence === "single" ? "single offer" : "no price yet")) + "</span></h3>";
     let summary = "";
     if (ok) {
       summary = '<p>Median <span class="big">' + esc(rs(v.median_pkr)) +
@@ -1612,6 +1669,25 @@ function renderVerdicts(data) {
         esc(v.lowest_store || "") +
         (v.lowest_band ? ' <span class="chip">' + esc(v.lowest_band) + "</span>" : "") +
         "</p>";
+    }
+    if (!ok) {
+      const n = v.n_offers != null ? v.n_offers
+        : (v.offers || []).length;
+      if (n >= 2) {
+        summary = '<p>Range <span class="big">' +
+          esc(rs(v.range_low_pkr)) + "–" +
+          esc(rs(v.range_high_pkr)) + "</span> · only " + esc(n) +
+          " offers — low confidence<br>Lowest " +
+          '<span class="big">' + esc(rs(v.lowest_pkr)) +
+          "</span> at " + esc(v.lowest_store || "") + "</p>";
+      } else if (n === 1) {
+        summary = '<p>Single offer <span class="big">' +
+          esc(rs(v.lowest_pkr)) + "</span> at " +
+          esc(v.lowest_store || "") +
+          " — single offer, no verdict yet</p>";
+      } else {
+        summary = '<p>No saved price in this bucket yet.</p>';
+      }
     }
     const warn = v.verify_first
       ? '<p class="warn">Lowest is far below the second-lowest — verify the seller before buying.</p>'
@@ -1680,10 +1756,17 @@ function renderSummary(verdict, history) {
           ? ' <span class="chip">' + esc(v.lowest_band) + "</span>" : "") +
         "</span>";
     }
-    const n = (v.offers || []).length;
+    const n = v.n_offers != null ? v.n_offers
+      : (v.offers || []).length;
+    let detail = "no saved price yet";
+    if (n >= 2) detail = "Range " + rs(v.range_low_pkr) + "–" +
+      rs(v.range_high_pkr) + " · only " + n +
+      " offers — low confidence";
+    else if (n === 1) detail = rs(v.lowest_pkr) +
+      " · single offer, no verdict yet";
     return '<span class="summary-chip grey"><span class="bucket">' +
       esc(v.condition) + " · " + esc(v.source) + "</span><br>" +
-      "insufficient data" + (n ? " (" + n + " offer(s))" : "") + "</span>";
+      esc(detail) + "</span>";
   }).join("");
   const cheap = verdict.community_cheapest;
   const cheapChip = cheap
@@ -1898,15 +1981,10 @@ async function runStarterPack() {
         renderStarter();
         break;
       }
-      if (appStatus.search_via === "keyless") {
-        // Free mode: stores only, community skipped with a note in
-        // the completion card — not a failure, no wasted calls.
-        communitySkipped = true;
-        communitySkipNote =
-          "Community search skipped in Free mode — store prices " +
-          "above are live. Unlock AI brain + Facebook search " +
-          "(hosted proxy needs no key) to fill the community column.";
-        rowNotes.push("community skipped (Free mode)");
+      if (false) {
+        // v19: direct Reddit/Daraz/OLX works keyless — community
+        // check always runs; Facebook indexed search still needs
+        // proxy/own key and says so in diagnostics.
       } else {
         setStarterStatus(part.id, "Checking community…", "running");
         setPackProgress(doneSteps, totalSteps,
@@ -2388,8 +2466,30 @@ function showAgentResult(data) {
   const followups = (data.followups || []).map((q, i) =>
     '<button type="button" class="followup-chip" data-followup="' +
     i + '">' + esc(q) + "</button>").join("");
+  // v19 family table actions: per-row Check + Check all shown.
+  const variants = data.variants || [];
+  lastFamilyVariants = variants;
+  let familyChecks = "";
+  if (variants.length) {
+    const rowBtns = variants.map(v =>
+      '<button type="button" class="check-chip" data-check-part="' +
+      esc(v.part_id) + '" title="' + esc(v.name) + '">Check ' +
+      esc(v.name) + "</button>").join("");
+    familyChecks = '<div class="family-checks">' +
+      '<button type="button" class="action yellow" ' +
+      'id="btnCheckAllVariants">Check all shown variants (' +
+      variants.length + ")</button>" + rowBtns + "</div>" +
+      '<p class="family-note">A good-price verdict needs 3+ ' +
+      "offers in the same bucket (same condition + source). " +
+      "Below that the range of real asking prices is shown — " +
+      "2 offers is low confidence, 1 offer is a single asking " +
+      "price, and \"no saved price yet\" means nothing is " +
+      "saved for that variant. Check fetches fresh store + " +
+      "community prices for that variant.</p>";
+  }
   $("agentAnswer").innerHTML = chip + cheapChip +
     (data.graph_svg || "") + "<div>" + html + "</div>" +
+    familyChecks +
     (followups ? '<div class="followups">' + followups + "</div>" : "");
   $("agentAnswer").querySelectorAll("[data-followup]").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -2398,6 +2498,14 @@ function showAgentResult(data) {
         "Checking saved data…"); }
     });
   });
+  $("agentAnswer").querySelectorAll("[data-check-part]")
+    .forEach(btn => {
+      btn.addEventListener("click", () =>
+        checkVariants([btn.dataset.checkPart]));
+    });
+  const checkAll = $("btnCheckAllVariants");
+  if (checkAll) checkAll.addEventListener("click", () =>
+    checkVariants(lastFamilyVariants.map(v => v.part_id)));
   const tools = (data.tool_calls || []).map(c => c.name).join(", ");
   $("agentMeta").innerHTML =
     "<details><summary>Run details</summary><p>Steps: " +
@@ -2406,7 +2514,49 @@ function showAgentResult(data) {
     " · Cost: $" + esc(Number(data.usage_cost || 0).toFixed(4)) +
     "</p></details>";
 }
+async function checkVariants(partIds) {
+  // Sequential, quota-aware: one variant at a time with progress;
+  // stop the batch at the first upstream error (proxy/key 401)
+  // with diagnostics instead of burning quota on every row.
+  if (busy || !partIds.length) return;
+  const names = {};
+  lastFamilyVariants.forEach(v => { names[v.part_id] = v.name; });
+  let done = 0, stopped = "";
+  await runAction("Checking variants…", async () => {
+    for (const pid of partIds) {
+      setStatus("Checking " + (names[pid] || pid) + " (" +
+        (done + 1) + "/" + partIds.length +
+        ") — stores + community…", true);
+      const data = await postJson("/api/check-variant",
+        {part_id: pid});
+      done += 1;
+      if (data.diagnostics) renderCommunityDiag(data);
+      if (data.upstream_error) {
+        stopped = "Stopped after " + done + "/" +
+          partIds.length + ": community search upstream error " +
+          "(proxy/key rejected — re-paste current, unswapped " +
+          "Cloudflare secrets). Diagnostics below.";
+        break;
+      }
+      if (data.error) {
+        stopped = "Stopped after " + done + "/" +
+          partIds.length + ": " + data.error;
+        break;
+      }
+    }
+    if (lastFamilyGoal) {
+      const data = await postJson("/api/agent",
+        {goal: lastFamilyGoal});
+      showAgentResult(data);
+    }
+    await refreshPart();
+    setStatus(stopped || ("Checked " + done + " variant(s) — " +
+      "table refreshed with fresh prices."));
+    toast(stopped || "Variant check done.", !!stopped);
+  });
+}
 async function askAgent(payload, label) {
+  if (payload && payload.goal) lastFamilyGoal = payload.goal;
   openTab("ask");
   const started = Date.now();
   const tick = () => {
@@ -2454,11 +2604,15 @@ $("btnGoal").addEventListener("click", () => {
 });
 $("btnSweepLive").addEventListener("click", () => {
   if (!needPart()) return;
-  runAction("Sweeping live store pages (polite, one by one)…", async () => {
+  runAction("Sweeping all tech stores in parallel (polite per store, 6s cap each)…", async () => {
     const data = await postJson("/api/sweep",
-      {part_id: selected.id, dry_run: false});
+      {part_id: selected.id, dry_run: false, force: true});
+    renderStoreDiag(data);
+    const ss = data.store_search || {};
     setStatus(data.error || data.message ||
-      ("Sweep done: checked " + (data.checked || 0) + " store page(s)."));
+      ("Sweep done: " + (ss.stores_checked || 0) +
+       " tech stores checked, " + (ss.offers_saved || 0) +
+       " store price(s) saved. Per-store breakdown below."));
     toast(data.error || "Store sweep done.", !!data.error);
     await refreshPart();
   });
@@ -2476,6 +2630,31 @@ $("btnSweepDry").addEventListener("click", () => {
   });
 });
 
+function renderStoreDiag(data) {
+  const box = $("storeDiag");
+  const ss = data && data.store_search;
+  if (!box) return;
+  if (!ss) { box.innerHTML = ""; return; }
+  const rows = (ss.per_store || []).map(e =>
+    "<tr><td>" + esc(e.name) +
+    (e.verified_pattern ? "" : ' <span class="flag">unverified pattern</span>') +
+    '</td><td class="num">' + (e.checked ? "yes" : "no") +
+    '</td><td class="num">' + e.found + '</td><td class="num">' +
+    e.saved + '</td><td>' +
+    esc(e.blocked ? "blocked" : (e.saved ? "saved" :
+      (e.found ? "no exact match" : "no listings parsed"))) +
+    "</td><td>" + esc(e.note || "") + "</td></tr>").join("");
+  const excluded = (ss.excluded_stores || []).map(e =>
+    '<p class="diag-note">' + esc(e.name) + ": " +
+    esc(e.reason) + "</p>").join("");
+  box.innerHTML = '<div class="community-diag">' +
+    "<h3>All tech stores — per store" +
+    (ss.cached ? " (cached today)" : "") + "</h3>" +
+    '<div class="table-wrap"><table><tr><th>Store</th>' +
+    '<th class="num">Checked</th><th class="num">Found</th>' +
+    '<th class="num">Saved</th><th>Result</th><th>Note</th></tr>' +
+    rows + "</table></div>" + excluded + "</div>";
+}
 function renderCommunityDiag(data) {
   const box = $("communityDiag");
   const d = data && data.diagnostics;
@@ -2518,7 +2697,7 @@ $("btnCommunity").addEventListener("click", () => {
   runAction("Searching Facebook / Reddit r/PakGamers / OLX / Daraz listings…",
     async () => {
       const data = await postJson("/api/check-community",
-        {part_id: selected.id});
+        {part_id: selected.id, force: true});
       renderCommunityDiag(data);
       const d = data.diagnostics || {};
       const fb = d.facebook || {}, rd = d.reddit || {};

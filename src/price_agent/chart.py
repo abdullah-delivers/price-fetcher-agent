@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from .catalog import Part, get_part
-from .pricing import CONDITIONS, band_for, source_bucket
+from .pricing import CONDITIONS, band_for, clean_seller_label, source_bucket
 from .store import PriceStore
 
 GAP_DAYS = 14
@@ -153,7 +153,7 @@ def load_history(store: PriceStore, part_id: str) -> list[HistoryPoint]:
         points.append(
             HistoryPoint(
                 day=_parse_day(row["checked_at"]),
-                store=row["store"],
+                store=clean_seller_label(row["store"], row["source"] if "source" in keys and row["source"] else "store"),
                 source=row["source"] if "source" in keys and row["source"] else "store",
                 condition=row["condition"],
                 price_pkr=float(row["price_pkr"]),
@@ -388,12 +388,22 @@ def render_chart_html(
                 bands.append(
                     f'{esc(row["condition"])}: <span class="band">'
                     f'{esc(row["lowest_band"])}</span> lowest '
-                    f'{_rs(row["lowest_pkr"])} at {esc(row["lowest_store"] or "")} '
+                    f'{_rs(row["lowest_pkr"])} at {esc(clean_seller_label(row["lowest_store"] or "", row["source"] if "source" in row.keys() else ""))} '
                     f'(median {_rs(row["median_pkr"])}, {row["n_stores"]} stores)'
+                )
+            elif row["lowest_pkr"]:
+                n = row["n_stores"] or 0
+                label = ("single offer, no verdict yet" if n <= 1
+                         else f"only {n} offers — low confidence")
+                bands.append(
+                    f'{esc(row["condition"])}: <span class="band">'
+                    f'{esc(label)}</span> lowest '
+                    f'{_rs(row["lowest_pkr"])} at '
+                    f'{esc(clean_seller_label(row["lowest_store"] or "", row["source"] if "source" in row.keys() else ""))}'
                 )
             else:
                 bands.append(
-                    f'{esc(row["condition"])}: <span class="band">insufficient data</span>'
+                    f'{esc(row["condition"])}: <span class="band">no saved price yet</span>'
                 )
         parts.append(
             '<div class="card"><strong>Current verdict</strong><br>'

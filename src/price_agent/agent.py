@@ -168,7 +168,7 @@ def synthesize_partial_answer(goal: str, tool_calls: list[dict],
     usable = [(pid, v) for pid, v in verdict_rows
               if v.get("lowest_pkr") is not None]
     if usable:
-        lines += ["", "| Part | Bucket | Lowest | Median | Verdict |",
+        lines += ["", "| Part | Bucket | Lowest | Range / Median | Verdict |",
                   "|---|---|---|---|---|"]
         seen = set()
         for pid, v in usable:
@@ -180,14 +180,21 @@ def synthesize_partial_answer(goal: str, tool_calls: list[dict],
                 name = get_part(pid).name if pid else "—"
             except KeyError:
                 name = pid
-            verdict = (v.get("lowest_band") or "insufficient data"
-                       if v.get("status") == "ok"
-                       else "insufficient data")
+            if v.get("status") == "ok":
+                verdict = v.get("lowest_band") or "verdict"
+                spread = _rs(v.get("median_pkr"))
+            elif (v.get("n_offers") or v.get("n_stores") or 0) >= 2:
+                verdict = "only 2 offers — low confidence"
+                spread = (f"{_rs(v.get('range_low_pkr'))}–"
+                          f"{_rs(v.get('range_high_pkr'))}")
+            else:
+                verdict = "single offer, no verdict yet"
+                spread = "single offer"
             lines.append(
                 f"| {name} | {v.get('condition')} · {v.get('source')} "
                 f"| **{_rs(v.get('lowest_pkr'))}** "
                 f"({v.get('lowest_store') or 'unknown seller'}) "
-                f"| {_rs(v.get('median_pkr'))} | {verdict} |")
+                f"| {spread} | {verdict} |")
     elif verdict_rows:
         lines.append("No in-stock offers in the buckets checked — "
                      "insufficient data, no price guessed.")

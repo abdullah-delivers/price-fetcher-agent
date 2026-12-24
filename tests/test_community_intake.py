@@ -191,7 +191,10 @@ class TestPublicSweep(unittest.TestCase):
                 mock.patch("price_agent.tools.proxy_configured",
                            return_value=False):
             result = tools.check_community_posts("rx-580-8gb")
-        self.assertIn("EXA_API_KEY", result["error"])
+        # v19: direct Reddit/Daraz/OLX runs keyless; indexed FB
+        # search off is stated in diagnostics, not a dead error.
+        self.assertIn("login-walled",
+                      result["diagnostics"]["facebook"]["note"])
         queries = result["queries_would_run"]
         # v17: seller-style queries, 8 bounded (3 FB + 2 Reddit
         # r/PakGamers WTS + OLX/Daraz/Insta), no quoted catalog name.

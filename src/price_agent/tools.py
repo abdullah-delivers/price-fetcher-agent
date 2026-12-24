@@ -33,24 +33,31 @@ from urllib.parse import urlparse
 from .catalog import CATALOG, CATEGORY_ORDER, get_part
 from .community import (
     content_hash, is_stale, load_community_sources, parse_post_block,
-    parse_posted_date, public_queries, source_tag_for,
+    parse_posted_date, public_queries, seller_aliases, source_tag_for,
+)
+from .direct import (
+    blocked_note, daraz_search_url, olx_search_url, parse_catalog_html,
+    parse_reddit_json, polite_fetch, reddit_search_urls,
 )
 from .chart import generate_chart
 from .config import optional_key
 from .discovery import RETAILER_DOMAINS
 from .extract import extract_price
 from .match import compact, match_against_catalog, match_title, stated_vram_gb
-from .proxy import ProxyError, proxy_configured, search_via, search_via_proxy
+from .proxy import (ProxyError, proxy_breaker_open,
+                    proxy_configured, search_via, search_via_proxy)
 from .pricing import (
     CONDITIONS, MAX_PLAUSIBLE_PKR, MIN_PLAUSIBLE_PKR, SOURCES, Offer,
-    plausible_price, source_bucket, verdict,
+    clean_seller_label, plausible_price, source_bucket, verdict,
 )
-from .registry import load_seed, seed_domains, seed_for
+from .registry import (
+    EXCLUDED_STORES, STORE_SEARCH, load_seed, seed_domains, seed_for,
+)
 from .store import PriceStore
 
 USER_AGENT = "PriceFetcherAgent/0.1 (personal price checker; polite, low volume)"
 MAX_PAGE_BYTES = 2_000_000
-FETCH_TIMEOUT = 15
+FETCH_TIMEOUT = 6  # v19: never hang on one store
 
 _CITIES = (
     "Lahore", "Karachi", "Islamabad", "Rawalpindi", "Faisalabad",
@@ -208,7 +215,13 @@ def whole_pc_reason(text: str) -> str | None:
 
 
 def _offer_dict(offer: Offer) -> dict:
-    return asdict(offer)
+    data = asdict(offer)
+    # v19: display never shows the internal hash seller identity;
+    # it stays available as seller_ref for tooltips/dedupe proof.
+    data["display_store"] = clean_seller_label(
+        offer.store, offer.source, offer.url)
+    data["seller_ref"] = offer.store
+    return data
 
 
 
@@ -353,6 +366,11 @@ class AgentTools:
                              "works.",
                     "results": [], "skipped": True, "via": "keyless"}
         if via == "proxy":
+            broken = proxy_breaker_open()
+            if broken:
+                return {"error": broken, "results": [],
+                        "skipped": True, "via": "proxy",
+                        "circuit_breaker": True}
             try:
                 data = search_via_proxy(query, include, max_results)
             except ProxyError as exc:
@@ -555,20 +573,114 @@ class AgentTools:
             "note": "Private FB/Insta/WhatsApp groups are paste-import "
                     "only — never scraped, his accounts never automated."}
 
-    def check_community_posts(self, part_id: str, max_results: int = 10,
-                              save: bool = True) -> dict:
-        """Public-indexed community sweep for one part (v17).
+    # ------------------------------------------------ direct fetch (v19)
+    def _direct_community_items(self, part, force: bool = False):
+        """Reddit/Daraz/OLX public pages from the user's machine.
 
-        Seller-style queries (community.public_queries) over publicly
-        indexed Facebook/OLX/Daraz/Reddit/Insta pages ONLY, via own
-        Exa key or hosted proxy. Private groups/Marketplace login
-        wall are never scraped — paste-import. Snippet price verbatim
-        (incl. FB formats 25k/24.5k/bare 25,000) + community_match
-        before saving; condition defaults used (Marketplace) unless
-        sealed/brand-new/tray/refurbished stated; sold/stale flagged
-        as evidence. ALWAYS returns per-source diagnostics — no
-        silent zero: queries, found, saved, rejected + reasons, and
-        a plain Facebook note when FB indexed nothing.
+        Returns (items, diag_updates) where items are
+        (spec, item) pairs for the shared save pipeline. Cached
+        per part per day in the DB. Honest block diagnostics —
+        Reddit/OLX block datacenter IPs; a home connection may
+        differ, and either way the note says what happened.
+        """
+        from datetime import date as _date
+        day = _date.today().isoformat()
+        cached = None if force else self.store.cache_get(
+            part.id, "community-direct", day)
+        if cached is not None:
+            return cached.get("items") or [], cached.get("diag") or {}, True
+        alias = seller_aliases(part)[0]
+        items: list = []
+        diag: dict = {}
+        # Reddit public search JSON (r/PakGamers + r/pakistan)
+        spec = {"domain": "reddit.com", "source_tag": "community-reddit",
+                "source_label": "Reddit", "query": f"direct reddit {alias}"}
+        entry = {"queries": 0, "found": 0, "errors": 0, "note": ""}
+        for url in reddit_search_urls(alias):
+            entry["queries"] += 1
+            status, text, error = polite_fetch(
+                url, accept="application/json", opener=self._opener,
+                delay_s=self.fetch_delay if self._opener is None else 0)
+            if status != 200 or not text:
+                entry["errors"] += 1
+                entry["note"] = blocked_note("Reddit direct", status) \
+                    if status else f"Reddit direct fetch failed: {error}"
+                if status in (401, 403, 429):
+                    break  # stop domain on block/rate-limit
+                continue
+            for listing in parse_reddit_json(text):
+                entry["found"] += 1
+                items.append([spec, {
+                    "title": listing["title"],
+                    "snippet": listing["text"],
+                    "url": listing["url"],
+                    "published_date": listing["published_date"],
+                    "extraction": "direct-reddit-json"}])
+        if entry["found"] and not entry["note"]:
+            entry["note"] = (f"Reddit direct: {entry['found']} public "
+                             "post(s) fetched from r/PakGamers/"
+                             "r/pakistan on this connection.")
+        elif not entry["found"] and not entry["errors"]:
+            entry["note"] = ("Reddit direct: no public WTS posts "
+                             "returned for this part today.")
+        diag["Reddit"] = entry
+        # Daraz + OLX public catalog/search pages
+        for label, domain, tag, url in (
+                ("Daraz", "daraz.pk", "community-daraz",
+                 daraz_search_url(alias)),
+                ("OLX", "olx.com.pk", "community-olx",
+                 olx_search_url(alias))):
+            spec = {"domain": domain, "source_tag": tag,
+                    "source_label": label,
+                    "query": f"direct {label.lower()} {alias}"}
+            entry = {"queries": 1, "found": 0, "errors": 0, "note": ""}
+            status, text, error = polite_fetch(
+                url, opener=self._opener,
+                delay_s=self.fetch_delay if self._opener is None else 0)
+            if status != 200 or not text:
+                entry["errors"] += 1
+                entry["note"] = blocked_note(f"{label} direct", status) \
+                    if status else f"{label} direct fetch failed: {error}"
+            else:
+                listings = parse_catalog_html(text, url)
+                entry["found"] = len(listings)
+                for listing in listings:
+                    items.append([spec, {
+                        "title": listing["title"],
+                        "snippet": f"{listing['title']} "
+                                   f"Rs {listing['price_pkr']:,.0f}",
+                        "url": listing["url"] or url,
+                        "published_date": "",
+                        "extraction": f"direct-{label.lower()}-search"}])
+                if not listings:
+                    entry["note"] = (
+                        f"{label} direct: search page loaded but no "
+                        "listing prices in the page HTML "
+                        "(JS-rendered catalog) — indexed/paste "
+                        "routes still apply.")
+                else:
+                    entry["note"] = (
+                        f"{label} direct: {len(listings)} listing(s) "
+                        "parsed from the public search page.")
+            diag[label] = entry
+        self.store.cache_put(part.id, "community-direct", day,
+                             {"items": items, "diag": diag})
+        return items, diag, False
+
+    def check_community_posts(self, part_id: str, max_results: int = 10,
+                              save: bool = True,
+                              force: bool = False) -> dict:
+        """Community sweep: direct public pages + indexed search.
+
+        v19: Reddit/Daraz/OLX public pages are fetched directly on
+        the user's machine first (keyless, cached per day), then
+        Facebook/Instagram/Reddit/OLX/Daraz indexed search via own
+        Exa key or hosted proxy when available. Facebook
+        Marketplace/groups are login-walled — never scraped;
+        diagnostics state that plainly and FB coverage is only
+        claimed when an FB offer actually saved. Snippet/listing
+        price verbatim + exact match before saving; per-source
+        diagnostics always, no silent zero.
         """
         try:
             part = get_part(part_id)
@@ -581,10 +693,8 @@ class AgentTools:
                 labels.append(spec["source_label"])
         per_source = {label: {"label": label, "queries": 0,
                               "found": 0, "saved": 0, "rejected": 0,
-                              "errors": 0}
+                              "errors": 0, "note": ""}
                       for label in labels}
-        for spec in queries:
-            per_source[spec["source_label"]]["queries"] += 1
         diagnostics = {
             "queries_run": 0, "via": search_via(),
             "per_source": per_source,
@@ -593,7 +703,12 @@ class AgentTools:
             "rejection_reasons": {},
             "facebook": {"found": 0, "saved": 0, "note": ""},
             "reddit": {"found": 0, "saved": 0, "note": ""},
+            "direct_cached": False,
         }
+        saved, rejected, seen_urls = [], [], set()
+        reasons = diagnostics["rejection_reasons"]
+        existing_urls = {o.url for o in self.store.offers_for(part_id)
+                         if o.url}
 
         def reject(spec, entry, code):
             entry.update({"source": spec["source_tag"],
@@ -602,179 +717,210 @@ class AgentTools:
             rejected.append(entry)
             per_source[spec["source_label"]]["rejected"] += 1
             diagnostics["totals"]["rejected"] += 1
-            reasons = diagnostics["rejection_reasons"]
             reasons[code] = reasons.get(code, 0) + 1
 
-        if not optional_key("EXA_API_KEY") and not proxy_configured():
-            diagnostics["facebook"]["note"] = (
-                "Facebook search is off in Free mode — paste a "
-                "Marketplace/group post in Import Post, or unlock "
-                "search (hosted proxy / own free key).")
-            return {
-                "error": "Free mode: public community search is off "
-                         "(no EXA_API_KEY and no hosted proxy) — "
-                         "skipped, no results invented. Store prices "
-                         "and paste-import still work.",
-                "skipped": True, "via": "keyless",
-                "part_id": part_id, "queries_would_run": queries,
-                "saved": [], "rejected": [],
-                "diagnostics": diagnostics,
-                "paste_import_always": "PPG + private FB/Insta/WhatsApp "
-                "groups via paste-import (Import Post tab)",
-            }
-        saved, rejected, seen_urls = [], [], set()
+        def process_item(spec, item):
+            url = item.get("url", "")
+            text = f"{item.get('title', '')} {item.get('snippet', '')}".strip()
+            if not url or url in seen_urls:
+                diagnostics["totals"]["duplicates"] += 1
+                return
+            seen_urls.add(url)
+            per_source[spec["source_label"]]["found"] += 1
+            diagnostics["totals"]["found"] += 1
+            if url in existing_urls:
+                reject(spec, {"url": url, "reason": "already saved"},
+                       "already_saved")
+                return
+            if re.search(r"\[wtb\]|\bwant(?:ed)? to buy\b|"
+                         r"\blooking (?:to buy|for)\b|"
+                         r"\[price check\]|\bprice check\b",
+                         text, re.IGNORECASE):
+                reject(spec, {"url": url, "reason":
+                              "wanted/price-check post, not a "
+                              "selling offer"}, "wanted_post")
+                return
+            whole_pc = whole_pc_reason(text)
+            if whole_pc:
+                reject(spec, {"url": url, "reason": whole_pc},
+                       "whole_pc")
+                return
+            price, saw_absurd = find_price(text, allow_bare=True)
+            if price is None:
+                reject(spec, {"url": url, "reason":
+                              _ABSURD_PRICE_REASON if saw_absurd
+                              else "no verbatim price in snippet "
+                                   "(DM-for-price / login wall)"},
+                       "absurd_price" if saw_absurd else "no_price")
+                return
+            matched, reason = community_match(text, part)
+            if not matched:
+                reject(spec, {"url": url,
+                              "reason": f"no exact match: {reason}"},
+                       "mismatch")
+                return
+            lower = text.lower()
+            if "tray" in lower:
+                condition = "tray"
+            elif "refurbished" in lower or "repacked" in lower:
+                condition = "refurbished"
+            elif re.search(r"\bbrand new\b|\bsealed\b", lower) \
+                    and "used" not in lower:
+                condition = "new"
+            else:
+                condition = "used"
+            sold = bool(re.search(r"\bsold\b", lower))
+            posted = parse_posted_date(item.get("published_date", ""))
+            stale = is_stale(posted)
+            digest = content_hash(url + text)
+            offer = Offer(
+                store=f"{spec['domain']} seller #{digest[:6]}",
+                price_pkr=price, condition=condition,
+                title=(item.get("title") or text)[:160], url=url,
+                in_stock=not sold and not stale,
+                source=spec["source_tag"])
+            record = {"part_id": part_id, "offer": _offer_dict(offer),
+                      "sold": sold, "stale": stale,
+                      "posted_date": item.get("published_date", ""),
+                      "match_reason": reason,
+                      "extraction": item.get(
+                          "extraction", "public-indexed-snippet")}
+            evidence_id = self._register_evidence(record)
+            entry = {"evidence_id": evidence_id, **record}
+            if save:
+                entry["saved"] = self.save_history(evidence_id)
+                self.store.record_post(
+                    digest, part_id, price, spec["source_tag"], url)
+            saved.append(entry)
+            per_source[spec["source_label"]]["saved"] += 1
+            diagnostics["totals"]["saved"] += 1
+
+        # 1) Direct public pages on the user's machine (keyless).
+        # PRICE_DIRECT_FETCH=0 disables (tests/offline); an
+        # injected opener (tests with fixtures) always runs.
+        import os as _os
+        if self._opener is None and \
+                _os.environ.get("PRICE_DIRECT_FETCH") == "0":
+            direct_items, direct_diag, cached = [], {}, False
+        else:
+            direct_items, direct_diag, cached = \
+                self._direct_community_items(part, force=force)
+        diagnostics["direct_cached"] = cached
+        for label, entry in direct_diag.items():
+            if label in per_source:
+                per_source[label]["queries"] += entry.get("queries", 0)
+                per_source[label]["errors"] += entry.get("errors", 0)
+                if entry.get("note"):
+                    per_source[label]["note"] = entry["note"]
+                diagnostics["totals"]["search_errors"] += \
+                    entry.get("errors", 0)
+        for spec, item in direct_items:
+            process_item(spec, item)
+
+        # 2) Indexed search (Facebook/Instagram + more) via
+        #    own Exa key or hosted proxy, when available.
+        search_on = bool(optional_key("EXA_API_KEY")
+                         or proxy_configured())
         search_errors = []
-        existing_urls = {o.url for o in self.store.offers_for(part_id) if o.url}
-        for spec in queries:
-            diagnostics["queries_run"] += 1
-            want = min(spec.get("max_results", 5),
-                       max(5, int(max_results)))
-            found = self.search_web(spec["query"],
-                                    domains=[spec["domain"]],
-                                    max_results=want)
-            if "error" in found:
-                search_errors.append(found["error"])
-                per_source[spec["source_label"]]["errors"] += 1
-                diagnostics["totals"]["search_errors"] += 1
-                reject(spec, {"query": spec["query"],
-                              "error": found["error"],
-                              "reason": found["error"]},
-                       "search_error")
-                continue
-            for item in found.get("results", []):
-                url = item.get("url", "")
-                text = f"{item.get('title', '')} {item.get('snippet', '')}".strip()
-                if not url or url in seen_urls:
-                    diagnostics["totals"]["duplicates"] += 1
+        if search_on:
+            for spec in queries:
+                per_source[spec["source_label"]]["queries"] += 1
+                diagnostics["queries_run"] += 1
+                want = min(spec.get("max_results", 5),
+                           max(5, int(max_results)))
+                found = self.search_web(spec["query"],
+                                        domains=[spec["domain"]],
+                                        max_results=want)
+                if "error" in found:
+                    search_errors.append(found["error"])
+                    per_source[spec["source_label"]]["errors"] += 1
+                    diagnostics["totals"]["search_errors"] += 1
+                    reject(spec, {"query": spec["query"],
+                                  "error": found["error"],
+                                  "reason": found["error"]},
+                           "search_error")
                     continue
-                seen_urls.add(url)
-                per_source[spec["source_label"]]["found"] += 1
-                diagnostics["totals"]["found"] += 1
-                if url in existing_urls:
-                    reject(spec, {"url": url, "reason": "already saved"},
-                           "already_saved")
-                    continue
-                if re.search(r"\[wtb\]|\bwant(?:ed)? to buy\b|"
-                             r"\blooking (?:to buy|for)\b|"
-                             r"\[price check\]|\bprice check\b",
-                             text, re.IGNORECASE):
-                    reject(spec, {"url": url, "reason":
-                                  "wanted/price-check post, not a "
-                                  "selling offer"}, "wanted_post")
-                    continue
-                whole_pc = whole_pc_reason(text)
-                if whole_pc:
-                    reject(spec, {"url": url, "reason": whole_pc},
-                           "whole_pc")
-                    continue
-                price, saw_absurd = find_price(text, allow_bare=True)
-                if price is None:
-                    reject(spec, {"url": url, "reason":
-                                  _ABSURD_PRICE_REASON if saw_absurd
-                                  else "no verbatim price in snippet "
-                                       "(DM-for-price / login wall)"},
-                           "absurd_price" if saw_absurd else "no_price")
-                    continue
-                matched, reason = community_match(text, part)
-                if not matched:
-                    reject(spec, {"url": url,
-                                  "reason": f"no exact match: {reason}"},
-                           "mismatch")
-                    continue
-                lower = text.lower()
-                if "tray" in lower:
-                    condition = "tray"
-                elif "refurbished" in lower or "repacked" in lower:
-                    condition = "refurbished"
-                elif re.search(r"\bbrand new\b|\bsealed\b", lower) \
-                        and "used" not in lower:
-                    condition = "new"
-                else:
-                    condition = "used"  # Marketplace default
-                sold = bool(re.search(r"\bsold\b", lower))
-                posted = parse_posted_date(item.get("published_date", ""))
-                stale = is_stale(posted)
-                digest = content_hash(url + text)
-                offer = Offer(
-                    store=f"{spec['domain']} seller #{digest[:6]}",
-                    price_pkr=price, condition=condition,
-                    title=(item.get("title") or text)[:160], url=url,
-                    in_stock=not sold and not stale,
-                    source=spec["source_tag"])
-                record = {"part_id": part_id, "offer": _offer_dict(offer),
-                          "sold": sold, "stale": stale,
-                          "posted_date": item.get("published_date", ""),
-                          "match_reason": reason,
-                          "extraction": "public-indexed-snippet"}
-                evidence_id = self._register_evidence(record)
-                entry = {"evidence_id": evidence_id, **record}
-                if save:
-                    entry["saved"] = self.save_history(evidence_id)
-                    self.store.record_post(
-                        digest, part_id, price, spec["source_tag"], url)
-                saved.append(entry)
-                per_source[spec["source_label"]]["saved"] += 1
-                diagnostics["totals"]["saved"] += 1
+                for item in found.get("results", []):
+                    process_item(spec, item)
+
         fb = per_source.get("Facebook", {"found": 0, "saved": 0,
                                          "errors": 0})
-        diagnostics["facebook"] = {"found": fb["found"],
-                                   "saved": fb["saved"], "note": ""}
-        if fb["errors"] and fb["found"] == 0:
-            diagnostics["facebook"]["note"] = (
-                "Facebook search errored (proxy/key upstream — see "
-                "rejected reasons). Paste a Marketplace/group post "
-                "in Import Post meanwhile.")
+        fb_wall = ("Facebook Marketplace/groups are login-walled — "
+                   "direct fetching is not possible without your "
+                   "account (never automated). Only publicly "
+                   "indexed FB posts can appear here; paste any "
+                   "Marketplace/group post in Import Post.")
+        if fb["saved"]:
+            fb_note = (f"Facebook: {fb['saved']} price(s) saved "
+                       f"from {fb['found']} indexed result(s). "
+                       + fb_wall)
+        elif not search_on:
+            fb_note = ("Facebook indexed search is off (Free mode, "
+                       "no Exa key/proxy). " + fb_wall)
+        elif fb["errors"] and fb["found"] == 0:
+            fb_note = ("Facebook indexed search errored (proxy/key "
+                       "upstream — see rejected reasons). " + fb_wall)
         elif fb["found"] == 0:
-            diagnostics["facebook"]["note"] = (
-                "Facebook public listings not indexed for this part "
-                "— paste a post from Marketplace/groups in Import "
-                "Post (private groups are never scraped).")
-        elif fb["saved"] == 0:
-            diagnostics["facebook"]["note"] = (
-                f"Facebook: {fb['found']} indexed result(s) found, "
-                "none saved — see rejection reasons below. Paste "
-                "the exact post in Import Post to add it.")
+            fb_note = ("Facebook public listings not indexed for "
+                       "this part — no publicly indexed listings "
+                       "found. " + fb_wall)
         else:
-            diagnostics["facebook"]["note"] = (
-                f"Facebook: {fb['saved']} price(s) saved from "
-                f"{fb['found']} indexed result(s).")
+            fb_note = (f"Facebook: {fb['found']} indexed result(s) "
+                       "found, none saved — see rejection reasons. "
+                       + fb_wall)
+        diagnostics["facebook"] = {"found": fb["found"],
+                                   "saved": fb["saved"],
+                                   "note": fb_note}
+        per_source["Facebook"]["note"] = fb_note
         rd = per_source.get("Reddit", {"found": 0, "saved": 0,
-                                       "errors": 0})
-        diagnostics["reddit"] = {"found": rd["found"],
-                                 "saved": rd["saved"], "note": ""}
-        if rd["errors"] and rd["found"] == 0:
-            diagnostics["reddit"]["note"] = (
-                "Reddit search errored (proxy/key upstream — see "
-                "rejected reasons). Paste a WTS post in Import Post.")
-        elif rd["found"] == 0:
-            diagnostics["reddit"]["note"] = (
-                "Reddit: no indexed r/PakGamers WTS posts found "
-                "for this part — paste the post in Import Post.")
-        elif rd["saved"] == 0:
-            diagnostics["reddit"]["note"] = (
-                f"Reddit: {rd['found']} indexed post(s) found, "
-                "none saved — see rejection reasons below.")
-        else:
-            diagnostics["reddit"]["note"] = (
+                                       "errors": 0, "note": ""})
+        reddit_note = rd.get("note") or ""
+        if rd.get("errors") and not rd["found"]:
+            reddit_note = ("Reddit search errored (proxy/key "
+                           "upstream or direct block — see "
+                           "per-source diagnostics). Paste a WTS "
+                           "post in Import Post. " + reddit_note)
+        diagnostics["reddit"] = {
+            "found": rd["found"], "saved": rd["saved"],
+            "note": reddit_note or (
                 f"Reddit: {rd['saved']} price(s) saved from "
-                f"{rd['found']} indexed WTS post(s).")
+                f"{rd['found']} post(s)." if rd["saved"] else
+                "Reddit: no indexed r/PakGamers WTS price saved — see per-source "
+                "diagnostics; paste the post in Import Post.")}
         result = {"part_id": part_id, "queries_run": queries,
+                  "queries_would_run": queries,
+                  "paste_import_always": "PPG + private FB/Insta/"
+                  "WhatsApp groups via paste-import (Import Post tab)",
                   "saved": saved, "rejected": rejected,
-                  "via": search_via(), "diagnostics": diagnostics,
-                  "note": "snippet asking prices, verbatim-validated; "
-                          "private groups are paste-import only"}
+                  "via": search_via() if search_on else "direct",
+                  "diagnostics": diagnostics,
+                  "note": "direct public pages + indexed snippet "
+                          "asking prices, verbatim-validated; "
+                          "private groups/Marketplace login wall "
+                          "are paste-import only"}
+        if not saved and not search_on and \
+                diagnostics["totals"]["found"] == 0:
+            result["skipped"] = False
+            result["note"] += (
+                " Direct Reddit/Daraz/OLX returned no usable "
+                "listings on this connection (see diagnostics); "
+                "indexed Facebook search needs the hosted proxy "
+                "or your own free Exa key.")
         if search_errors and len(search_errors) == len(queries) \
                 and not saved:
             result["error"] = search_errors[0]
             result["skipped"] = True
         return result
 
+
     def save_history(self, evidence_id: str) -> dict:
         record = self._evidence.get(evidence_id)
         if record is None:
             return _err("unknown evidence_id — only offers extracted/imported "
                         "in this session can be saved (no invented prices)")
-        offer = Offer(**record["offer"])
+        # _offer_dict adds display fields; Offer takes core only.
+        offer = Offer(**{k: v for k, v in record["offer"].items()
+                         if k not in ("display_store", "seller_ref")})
         if not plausible_price(offer.price_pkr):
             return _err(_ABSURD_PRICE_REASON)
         self.store.upsert_part(get_part(record["part_id"]))
@@ -790,7 +936,9 @@ class AgentTools:
             return _err(f"unknown part_id {part_id!r}")
         rows = self.store.history_for(part_id)[-max(1, int(limit)):]
         return {"part_id": part_id, "points": [
-            {"store": r["store"], "price_pkr": r["price_pkr"],
+            {"store": clean_seller_label(r["store"], r["source"]),
+             "seller_ref": r["store"],
+             "price_pkr": r["price_pkr"],
              "condition": r["condition"], "source": r["source"],
              "checked_at": r["checked_at"]} for r in rows]}
 
@@ -810,9 +958,16 @@ class AgentTools:
             verdicts.append({
                 "condition": condition, "source": source,
                 "status": result.status, "n_stores": result.n_stores,
+                "n_offers": len(result.kept),
+                "confidence": result.confidence,
+                "range_low_pkr": result.range_low_pkr,
+                "range_high_pkr": result.range_high_pkr,
                 "median_pkr": result.median_pkr,
                 "lowest_pkr": result.lowest_pkr,
-                "lowest_store": result.lowest_store,
+                "lowest_store": clean_seller_label(
+                    result.lowest_store or "", source,
+                    result.kept[0].url if result.kept else "")
+                if result.lowest_store else result.lowest_store,
                 "lowest_band": result.lowest_band,
                 "verify_first": result.verify_first,
                 "message": result.message,
@@ -864,24 +1019,157 @@ class AgentTools:
                 triggered.append({
                     "alert_id": row["id"], "part_id": part_id,
                     "target_pkr": row["target_pkr"],
-                    "lowest_pkr": best.price_pkr, "store": best.store,
+                    "lowest_pkr": best.price_pkr,
+                    "store": clean_seller_label(
+                        best.store, best.source, best.url),
                     "condition": best.condition, "source": best.source})
         return triggered
 
     # ------------------------------------------------------------ sweep
+    def store_search_sweep(self, part_id: str,
+                           force: bool = False) -> dict:
+        """Search EVERY registered tech store for this part (v19).
+
+        Muhammad: "check all the tech store for every search there
+        alot of them" — seed URLs covered only 14 basics. Each
+        store's public search page is queried once with the seller
+        alias, listings parsed verbatim (WooCommerce/Shopify/
+        JSON-LD), exact-match before saving, condition new unless
+        used stated (used -> dealer bucket). Polite: per-domain
+        delay, stop domain on 403/429, cached per part per day.
+        Diagnostics per store: checked/found/saved/blocked/no
+        match; unverified patterns and excluded stores named.
+        """
+        try:
+            part = get_part(part_id)
+        except KeyError:
+            return _err(f"unknown part_id {part_id!r}")
+        from datetime import date as _date
+        day = _date.today().isoformat()
+        cached = None if force else self.store.cache_get(
+            part_id, "store-search", day)
+        if cached is not None:
+            cached = dict(cached)
+            cached["cached"] = True
+            return cached
+        alias = seller_aliases(part)[0]
+        import urllib.parse as _up
+        query = _up.quote_plus(alias)
+        self.store.upsert_part(part)
+        offers: list[Offer] = []
+        per_store = []
+        existing = {(o.store, o.url)
+                    for o in self.store.offers_for(part_id)}
+        # v19 efficiency: fetch all store search pages in parallel
+        # (bounded 6 workers, 6s timeout each, per-domain delay
+        # inside polite_fetch); DB writes stay sequential below.
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _fetch_store(spec):
+            return spec, polite_fetch(
+                spec.search_template.format(q=query),
+                opener=self._opener,
+                delay_s=self.fetch_delay if self._opener is None else 0)
+
+        fetched = {}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for spec, result in pool.map(_fetch_store, STORE_SEARCH):
+                fetched[spec.domain] = result
+        for store_spec in STORE_SEARCH:
+            entry = {"name": store_spec.name,
+                     "domain": store_spec.domain,
+                     "platform": store_spec.platform,
+                     "verified_pattern": store_spec.verified,
+                     "checked": True, "found": 0, "saved": 0,
+                     "blocked": False, "note": store_spec.note}
+            url = store_spec.search_template.format(q=query)
+            status, text, error = fetched[store_spec.domain]
+            if status != 200 or not text:
+                entry["blocked"] = status in (401, 403, 429)
+                entry["note"] = (blocked_note(store_spec.name, status)
+                                 if status else
+                                 f"{store_spec.name} fetch failed: "
+                                 f"{error}")
+                if not store_spec.verified:
+                    entry["note"] += " (search pattern unverified)"
+                per_store.append(entry)
+                continue
+            listings = parse_catalog_html(text, url)
+            entry["found"] = len(listings)
+            for listing in listings:
+                title = listing["title"]
+                if whole_pc_reason(title):
+                    continue
+                matched, _reason = community_match(title, part)
+                if not matched:
+                    match = match_title(title, part)
+                    matched = match.matched
+                if not matched:
+                    continue
+                if not plausible_price(listing["price_pkr"]):
+                    continue
+                lower = title.lower()
+                if re.search(r"\bused\b|pre-?owned|second hand",
+                             lower):
+                    condition, source = "used", "dealer"
+                elif "tray" in lower:
+                    condition, source = "tray", "store"
+                elif "refurbished" in lower or "repacked" in lower:
+                    condition, source = "refurbished", "dealer"
+                else:
+                    condition, source = "new", "store"
+                offer = Offer(
+                    store=store_spec.name,
+                    price_pkr=listing["price_pkr"],
+                    condition=condition, title=title[:160],
+                    url=listing["url"] or url, in_stock=True,
+                    source=source)
+                if (offer.store, offer.url) in existing:
+                    continue
+                existing.add((offer.store, offer.url))
+                self.store.add_offer(part_id, offer, source=source)
+                offers.append(offer)
+                entry["saved"] += 1
+            if entry["found"] and not entry["saved"]:
+                entry["note"] = (
+                    f"{entry['found']} listing(s) on search page, "
+                    "none exact-matched this variant.")
+            elif not entry["found"]:
+                entry["note"] = (
+                    "Search page loaded, no listing prices parsed "
+                    "(JS-rendered or no results).")
+            per_store.append(entry)
+        result = {
+            "part_id": part_id, "cached": False,
+            "stores_checked": len(per_store),
+            "stores_with_saved": sum(1 for e in per_store
+                                     if e["saved"]),
+            "offers_saved": len(offers),
+            "offers": [_offer_dict(o) for o in offers],
+            "per_store": per_store,
+            "excluded_stores": list(EXCLUDED_STORES),
+        }
+        # Cache diagnostics (offers already saved to DB; a same-day
+        # repeat returns these counts without re-hammering stores).
+        self.store.cache_put(part_id, "store-search", day, result)
+        return result
+
+
     def sweep(self, part_id: str, limit: int = 5, dry_run: bool = False,
-              make_chart: bool = True) -> dict:
-        """Deterministic pipeline over seed registry URLs (no LLM)."""
+              make_chart: bool = True, force: bool = False) -> dict:
+        """Live sweep = seed pages + ALL tech stores search (v19).
+
+        Dry-run stays the dated seed snapshot. Live: known seed
+        product pages re-fetched, then every registered store's
+        search page queried (store_search_sweep, cached per day),
+        so any of the 183 parts gets store coverage, not only the
+        14 basics with seed URLs.
+        """
         try:
             part = get_part(part_id)
         except KeyError:
             return _err(f"unknown part_id {part_id!r}")
         rows = seed_for(part_id, self.seed_path)[:max(1, int(limit))]
-        if not rows:
-            return {"part_id": part_id, "status": "no_seed_urls",
-                    "message": "No seed registry URLs for this part yet — "
-                               "discovery (Exa key) or community import needed.",
-                    "verdicts": []}
         offers: list[Offer] = []
         failures: list[dict] = []
         self.store.upsert_part(part)
@@ -905,20 +1193,38 @@ class AgentTools:
                 failures.append({"store": row.store, "url": row.url,
                                  "error": extracted["error"]})
                 continue
-            offer = Offer(**extracted["offer"])
-            # Registry stock wording governs when page states nothing.
+            offer = Offer(**{k: v for k, v in
+                             extracted["offer"].items()
+                             if k not in ("display_store",
+                                          "seller_ref")})
             if not row.in_stock and offer.in_stock:
                 offer = Offer(**{**asdict(offer), "in_stock": False})
             self.store.add_offer(part_id, offer, source=offer.source)
             offers.append(offer)
-        comparison = self.compare_prices(part_id, offers)
+        store_search = None
+        import os as _os
+        if not dry_run and not (
+                self._opener is None
+                and _os.environ.get("PRICE_STORE_SEARCH") == "0"):
+            store_search = self.store_search_sweep(part_id, force=force)
+            for item in store_search.get("offers") or []:
+                offers.append(Offer(**{
+                    k: v for k, v in item.items()
+                    if k not in ("display_store", "seller_ref")}))
+            # Blocked stores live in store_search diagnostics,
+            # not the seed-failure list (completion-card counts).
+        comparison = self.compare_prices(part_id)
         result = {
             "part_id": part_id,
             "mode": "dry-run registry snapshot 2026-12-24 (not live)"
-                    if dry_run else "live fetch",
-            "checked": len(rows), "offers": [_offer_dict(o) for o in offers],
+                    if dry_run else "live fetch + all-stores search",
+            "checked": len(rows) + (store_search["stores_checked"]
+                                    if store_search else 0),
+            "seed_checked": len(rows),
+            "offers": [_offer_dict(o) for o in offers],
             "failures": failures, "verdicts": comparison["verdicts"],
             "alerts_triggered": self.check_alerts(part_id, offers),
+            "store_search": store_search,
         }
         if make_chart:
             result["chart"] = self.make_chart(part_id)

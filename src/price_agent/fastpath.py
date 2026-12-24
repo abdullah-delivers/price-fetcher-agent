@@ -49,6 +49,7 @@ from .match import (
     match_against_catalog,
     stated_vram_gb,
 )
+from .pricing import clean_seller_label
 from .proxy import proxy_configured
 from .registry import seed_for
 
@@ -527,6 +528,30 @@ def family_match(goal: str) -> dict | None:
     return None
 
 
+def two_part_match(goal: str) -> list[str] | None:
+    """Two named parts -> side-by-side fast comparison (v19).
+
+    "what the price for the 6600 and 6600xt" (Muhammad screenshot)
+    must answer both variants in one table/graph, never the LLM
+    loop and never only the second part. Split on and/vs/or, then
+    identify each side independently; both must resolve to
+    different catalog parts.
+    """
+    if not re.search(r"\b(and|vs\.?|versus|or)\b|,", goal, re.I):
+        return None
+    sides = re.split(r"\b(?:and|vs\.?|versus|or)\b|,", goal,
+                     flags=re.I)
+    found: list[str] = []
+    for side in sides:
+        side = side.strip()
+        if not side:
+            continue
+        part_id = identify_part(side)
+        if part_id and part_id not in found:
+            found.append(part_id)
+    return found if len(found) == 2 else None
+
+
 def classify_goal(goal: str) -> dict:
     """Route a free-text goal: {"route": "fast"|"llm", "kind": ...}.
 
@@ -540,6 +565,18 @@ def classify_goal(goal: str) -> dict:
                 "reason": "empty goal"}
     about = bool(_ABOUT_RE.search(goal))
     simple = bool(_SIMPLE_RE.search(goal))
+    # Two named parts + price/compare wording: deterministic
+    # side-by-side table (v19), before complex/single routing.
+    two = two_part_match(goal)
+    if two and simple and not re.search(
+            r"\b(better|should i|recommend|worth|build)\b",
+            goal, re.I):
+        names = [get_part(pid).name for pid in two]
+        return {"route": "fast", "part_id": None, "kind": "family",
+                "candidates": two,
+                "family_label": " vs ".join(names),
+                "reason": "two named parts — deterministic "
+                          "side-by-side comparison"}
     words = _normalise(goal).split()
     bare = len([w for w in words if w not in _FILLER]) <= 4
     if _COMPLEX_RE.search(goal):
@@ -660,20 +697,31 @@ def compose_fast_answer(tools, store, part, mode: str,
             band = verdict.get("lowest_band") or ""
             lines.append(
                 f"**{bucket}:** lowest **{_rs(lowest.get('price_pkr'))}** "
-                f"at {lowest.get('store') or 'unknown seller'}"
+                f"at {lowest.get('display_store') or clean_seller_label(lowest.get('store') or '', lowest.get('source') or '', lowest.get('url') or '')}"
                 + (f" ({band})" if band else "")
                 + f" · median {_rs(verdict.get('median_pkr'))} "
                 f"across {verdict.get('n_stores')} stores."
                 + (f" Link: {lowest['url']}" if lowest.get("url") else ""))
         elif offers:
             lowest = offers[0]
+            label = lowest.get("display_store") or clean_seller_label(
+                lowest.get("store") or "", lowest.get("source") or "",
+                lowest.get("url") or "")
+            n = len(offers)
+            if n == 1:
+                detail = ("single offer, no verdict yet — a "
+                          "good-price verdict needs 3+ offers in "
+                          "the same bucket")
+            else:
+                detail = (f"only {n} offers — low confidence, "
+                          f"range {_rs(offers[0].get('price_pkr'))}–"
+                          f"{_rs(offers[-1].get('price_pkr'))}; a "
+                          "good-price verdict needs 3+ offers in "
+                          "the same bucket")
             lines.append(
                 f"**{bucket}:** lowest saved asking price "
-                f"**{_rs(lowest.get('price_pkr'))}** at "
-                f"{lowest.get('store') or 'unknown seller'} — "
-                "insufficient data for a good-price verdict "
-                f"({verdict.get('n_stores')} store(s), need 3+). "
-                "No price guessed."
+                f"**{_rs(lowest.get('price_pkr'))}** at {label} — "
+                f"{detail}. No price guessed."
                 + (f" Link: {lowest['url']}" if lowest.get("url") else ""))
         else:
             lines.append(
@@ -712,6 +760,10 @@ def compose_fast_answer(tools, store, part, mode: str,
                 "needed, or paste your own free key in the setup "
                 "card), then press **Check Community**.")
         lines.append(
+            "Facebook Marketplace/groups are login-walled — only "
+            "publicly indexed FB posts can appear (Unlock AI brain "
+            "+ Facebook search / hosted proxy), never your account.")
+        lines.append(
             f"Or select **{part.name}** in the Components picker "
             "and paste a PPG/FB/OLX post in **Import Post** — "
             "that works without any key. No price is guessed "
@@ -738,21 +790,20 @@ def run_fast_price(tools, store, part_id: str,
         mode = f"{prefix}-saved"
     else:
         mode = f"{prefix}-live"
-        if seed_for(part_id, tools.seed_path):
+        if True:  # all tech stores for every part (v19)
             sweep = tools.sweep(part_id, dry_run=False, make_chart=False)
             if sweep.get("error"):
                 failures.append(f"stores: {sweep['error']}")
             else:
+                ss = sweep.get("store_search") or {}
                 checked.append(
-                    f"live store sweep ({sweep.get('checked', 0)} "
-                    "seed page(s))")
+                    f"all tech stores ({ss.get('stores_checked', 0)} "
+                    "stores, cached today where shown)")
                 for failure in sweep.get("failures") or []:
                     failures.append(
                         f"{failure.get('store') or 'store'}: "
                         f"{failure.get('error') or 'fetch failed'}")
-        else:
-            failures.append("stores: no seed store pages for this part")
-        if optional_key("EXA_API_KEY") or proxy_configured():
+        if True:  # direct Reddit/Daraz/OLX keyless + indexed FB
             community = tools.check_community_posts(part_id)
             if community.get("error"):
                 failures.append(f"community: {community['error']}")
@@ -764,10 +815,6 @@ def run_fast_price(tools, store, part_id: str,
                     if rejected.get("error"):
                         failures.append(
                             f"community search: {rejected['error']}")
-        else:
-            failures.append(
-                "community: Free mode (Exa key not set, no hosted "
-                "proxy), public listings not searched")
     return {
         "answer": compose_fast_answer(tools, store, part, mode,
                                       checked, failures, kind=kind),
@@ -822,7 +869,12 @@ def run_fast_variant(tools, store, candidate_ids: list[str]) -> dict:
 
 
 def _variant_row(tools, store, part) -> dict:
-    """Best saved-price summary for one family variant (v18)."""
+    """Best saved-price summary for one family variant (v18/v19).
+
+    v19: 1-2 offer buckets carry range + confidence so the table
+    shows real asking prices instead of a dash; seller labels are
+    clean ("OLX listing"), never the internal hash identity.
+    """
     verdicts = tools.compare_prices(part.id).get("verdicts") or []
     best = None
     for verdict in verdicts:
@@ -830,28 +882,118 @@ def _variant_row(tools, store, part) -> dict:
                   if o.get("in_stock")]
         if not offers:
             continue
-        lowest = min(offers, key=lambda o: float(o.get("price_pkr") or 0))
+        offers.sort(key=lambda o: float(o.get("price_pkr") or 0))
+        lowest = offers[0]
+        n = len(offers)
+        if verdict.get("status") == "ok":
+            confidence = "verdict"
+            verdict_text = (
+                f"{verdict.get('lowest_band') or 'verdict'} "
+                f"({verdict.get('condition')} · "
+                f"{verdict.get('source')}, {n} offers)")
+        elif n == 1:
+            confidence = "single"
+            verdict_text = (
+                f"single offer, no verdict yet "
+                f"({verdict.get('condition')} · "
+                f"{verdict.get('source')})")
+        else:
+            confidence = "low"
+            verdict_text = (
+                f"only {n} offers — low confidence "
+                f"({verdict.get('condition')} · "
+                f"{verdict.get('source')})")
         row = {
             "part_id": part.id, "name": part.name,
             "lowest_pkr": float(lowest.get("price_pkr") or 0),
-            "lowest_store": lowest.get("store") or "unknown seller",
+            "lowest_store": lowest.get("display_store")
+                or clean_seller_label(
+                    lowest.get("store") or "",
+                    lowest.get("source") or "",
+                    lowest.get("url") or ""),
+            "seller_ref": lowest.get("seller_ref")
+                or lowest.get("store") or "",
             "lowest_url": lowest.get("url") or "",
             "bucket": f"{verdict.get('condition')} · "
                       f"{verdict.get('source')}",
             "median_pkr": verdict.get("median_pkr"),
+            "range_low_pkr": float(offers[0].get("price_pkr") or 0),
+            "range_high_pkr": float(offers[-1].get("price_pkr") or 0),
+            "n_offers": n,
+            "confidence": confidence,
+            "verdict_text": verdict_text,
             "band": verdict.get("lowest_band") or "",
             "status": verdict.get("status") or "",
             "n_stores": verdict.get("n_stores") or 0,
+            "needs_check": confidence != "verdict",
         }
         if best is None or row["lowest_pkr"] < best["lowest_pkr"]:
             best = row
     if best is None:
         return {"part_id": part.id, "name": part.name,
                 "lowest_pkr": None, "lowest_store": "",
-                "lowest_url": "", "bucket": "", "median_pkr": None,
-                "band": "", "status": "no_data", "n_stores": 0}
+                "seller_ref": "", "lowest_url": "", "bucket": "",
+                "median_pkr": None, "range_low_pkr": None,
+                "range_high_pkr": None, "n_offers": 0,
+                "confidence": "none",
+                "verdict_text": "no saved price yet",
+                "band": "", "status": "no_data", "n_stores": 0,
+                "needs_check": True}
     return best
 
+
+def check_one_variant(tools, store, part_id: str) -> dict:
+    """Bounded live check for ONE variant (v19 Check buttons).
+
+    Store sweep (seed pages only) + public community check (own
+    Exa key or hosted proxy; skipped honestly in Free mode).
+    Returns the refreshed variant row plus diagnostics so the UI
+    can show progress and stop check-all on an upstream error
+    (e.g. proxy secrets 401) instead of burning quota.
+    """
+    part = get_part(part_id)
+    checked: list[str] = []
+    failures: list[str] = []
+    upstream_error = False
+    diagnostics = None
+    # v19: every part checks ALL tech stores, seed or not.
+    if True:
+        sweep = tools.sweep(part.id, dry_run=False, make_chart=False)
+        if sweep.get("error"):
+            failures.append(f"stores: {sweep['error']}")
+        else:
+            checked.append(
+                f"store sweep ({sweep.get('checked', 0)} page(s))")
+            for failure in sweep.get("failures") or []:
+                failures.append(
+                    f"{failure.get('store') or 'store'}: "
+                    f"{failure.get('error') or 'fetch failed'}")
+    # Direct Reddit/Daraz/OLX runs keyless; indexed FB search
+    # inside check_community_posts gates itself on key/proxy.
+    if True:
+        community = tools.check_community_posts(part.id)
+        diagnostics = community.get("diagnostics")
+        diag = diagnostics or {}
+        errors = sum(int(r.get("errors") or 0)
+                     for r in (diag.get("per_source") or {}).values())
+        if community.get("error") or (
+                errors and (optional_key("EXA_API_KEY")
+                            or proxy_configured())):
+            upstream_error = True
+            failures.append(
+                "community search upstream error (proxy/key "
+                "rejected — check Cloudflare secrets are the "
+                "current, unswapped keys)")
+        else:
+            checked.append("community check (Facebook/Reddit/OLX/"
+                           "Daraz/Instagram)")
+    return {
+        "part_id": part.id, "part_name": part.name,
+        "row": _variant_row(tools, store, part),
+        "checked": checked, "failures": failures,
+        "upstream_error": upstream_error,
+        "diagnostics": diagnostics,
+    }
 
 def run_fast_family(tools, store, candidate_ids: list[str],
                     family_label: str = "Family") -> dict:
@@ -874,18 +1016,20 @@ def run_fast_family(tools, store, candidate_ids: list[str],
     live = missing[:3]
     community_stopped = False
     for part in live:
-        if seed_for(part.id, tools.seed_path):
+        if True:  # all tech stores, cached per day
             sweep = tools.sweep(part.id, dry_run=False, make_chart=False)
             if sweep.get("error"):
                 failures.append(f"{part.name} stores: {sweep['error']}")
             else:
                 checked.append(f"{part.name} store sweep")
-        if search_on and not community_stopped:
+        if not community_stopped:  # direct keyless + indexed
             community = tools.check_community_posts(part.id)
             diag = community.get("diagnostics") or {}
             errors = sum(int(r.get("errors") or 0)
                          for r in (diag.get("per_source") or {}).values())
-            if community.get("error") or errors:
+            if community.get("error") or (
+                errors and (optional_key("EXA_API_KEY")
+                            or proxy_configured())):
                 community_stopped = True
                 failures.append(
                     "community search upstream error (proxy/key "
@@ -915,21 +1059,33 @@ def run_fast_family(tools, store, candidate_ids: list[str],
              f"{len(parts)} catalog variant(s). Lowest saved price "
              "per variant; buckets are never mixed and no price is "
              "guessed.", "",
-             "| Variant | Lowest saved | Median | Verdict |",
+             "| Variant | Lowest saved | Range / Median | Verdict |",
              "|---|---|---|---|"]
     for row in display:
         if row["lowest_pkr"] is None:
-            lines.append(f"| {row['name']} | no saved price yet | — "
-                         "| insufficient data |")
+            lines.append(
+                f"| {row['name']} | no saved price yet | — "
+                "| no saved price yet — press Check |")
         else:
-            verdict = (f"{row['band']} ({row['bucket']})"
-                       if row["status"] == "ok" and row["band"]
-                       else f"insufficient data ({row['bucket']}, "
-                            f"{row['n_stores']} store(s))")
+            if row["status"] == "ok":
+                spread = f"median {_rs(row['median_pkr'])}"
+            elif row["n_offers"] >= 2:
+                spread = (f"{_rs(row['range_low_pkr'])}–"
+                          f"{_rs(row['range_high_pkr'])} "
+                          f"({row['n_offers']} offers)")
+            else:
+                spread = "single offer"
             lines.append(
                 f"| {row['name']} | **{_rs(row['lowest_pkr'])}** at "
-                f"{row['lowest_store']} | {_rs(row['median_pkr'])} "
-                f"| {verdict} |")
+                f"{row['lowest_store']} | {spread} "
+                f"| {row['verdict_text']} |")
+    lines.append(
+        "A good-price verdict needs 3+ offers in the same bucket "
+        "(same condition + source). Below that, the range of real "
+        "asking prices is shown instead — 2 offers is low "
+        "confidence, 1 offer is a single asking price. Use "
+        "**Check** on a row, or **Check all shown variants**, to "
+        "fetch fresh store + community prices.")
     if len(display) < len(parts):
         lines.append(f"Showing {len(display)} of {len(parts)} "
                      "variants (saved prices first) — ask a model "

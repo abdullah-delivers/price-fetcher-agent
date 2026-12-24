@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "price-fetcher-agent"
-version = "0.18.0"
+version = "0.19.0"
 description = "Checks Pakistan market prices for the same PC component and decides what price is good (deterministic Python verdict; LLM never invents prices)."
 readme = "README.md"
 requires-python = ">=3.11"

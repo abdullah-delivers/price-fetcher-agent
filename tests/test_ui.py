@@ -67,7 +67,7 @@ class TestUI(unittest.TestCase):
         self.assertNotIn("http://cdn", page)
         self.assertNotIn("https://cdn", page)
         for label in ("Ask Agent (full market check)",
-                      "Sweep Stores (live)",
+                      "Sweep Stores (live — all tech stores)",
                       "Sweep Snapshot (dry-run)",
                       "Check Community (Facebook/Reddit/OLX/Daraz)",
                       "Refresh Summary", "View details",

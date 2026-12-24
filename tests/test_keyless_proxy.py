@@ -285,8 +285,11 @@ class TestKeylessUI(unittest.TestCase):
             status, data = self._post(
                 "/api/check-community", {"part_id": "rx-580-8gb"})
         self.assertEqual(status, 200)
-        self.assertTrue(data["skipped"])
-        self.assertIn("Free mode", data["error"])
+        # v19: direct fetch runs keyless (disabled in tests via
+        # PRICE_DIRECT_FETCH=0); diagnostics explain FB wall.
+        self.assertIn("diagnostics", data)
+        self.assertIn("login-walled",
+                      data["diagnostics"]["facebook"]["note"])
         self.assertIn("queries_would_run", data)
 
 

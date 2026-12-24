@@ -32,9 +32,23 @@ from urllib.parse import urlparse
 
 from .config import load_env, optional_key, project_root
 
-PROXY_TIMEOUT = 20
+PROXY_TIMEOUT = 12
 _HEALTH_CACHE: dict = {"url": "", "ok": False, "at": 0.0}
 _HEALTH_TTL = 60.0
+# v19 circuit breaker: upstream 401/502 once -> skip proxy search
+# for 10 min instead of retrying (and waiting) for every part.
+_BREAKER = {"until": 0.0, "reason": ""}
+
+
+def proxy_breaker_open() -> str:
+    """Reason string while breaker open, else ''."""
+    if time.monotonic() < _BREAKER["until"]:
+        return _BREAKER["reason"]
+    return ""
+
+
+def _trip_breaker(reason: str) -> None:
+    _BREAKER.update(until=time.monotonic() + 600, reason=reason)
 
 
 class ProxyError(RuntimeError):
@@ -184,7 +198,7 @@ def proxy_health(timeout: float = 3.0) -> bool:
             headers={"Accept": "application/json",
                      # Cloudflare 403s the default Python-urllib UA
                      # (error 1010) — identify the app honestly.
-                     "User-Agent": "PriceFetcherAgent/0.17"})
+                     "User-Agent": "PriceFetcherAgent/0.19"})
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             data = json.loads(resp.read(8192).decode("utf-8", "replace"))
             ok = resp.status == 200 and bool(data.get("ok"))
@@ -202,7 +216,7 @@ def _post(path: str, payload: dict, timeout: float = PROXY_TIMEOUT) -> dict:
         url + path, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
                  "Accept": "application/json",
-                 "User-Agent": "PriceFetcherAgent/0.17"},
+                 "User-Agent": "PriceFetcherAgent/0.19"},
         method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:
@@ -210,6 +224,11 @@ def _post(path: str, payload: dict, timeout: float = PROXY_TIMEOUT) -> dict:
                 resp.read(2_000_000).decode("utf-8", "replace"))
     except urllib.error.HTTPError as exc:
         # Generic worker errors only; never echo upstream bodies.
+        if exc.code in (401, 502, 503):
+            _trip_breaker(
+                f"hosted proxy upstream unavailable (HTTP "
+                f"{exc.code}) — skipping proxy search for 10 "
+                "minutes instead of retrying every part")
         if exc.code == 429:
             raise ProxyError(
                 "hosted proxy daily limit reached — try again "

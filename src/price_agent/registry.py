@@ -140,3 +140,84 @@ def seed_for(part_id: str, path: str | Path | None = None) -> list[SeedRow]:
 
 def seed_domains(path: str | Path | None = None) -> set[str]:
     return {row.domain for row in load_seed(path) if row.domain}
+
+
+# ------------------------------------------------------- store search (v19)
+# Muhammad: "check all the tech store for every search there alot
+# of them" — every part search queries each registered Pakistani
+# tech store's public search page, not only seed URLs for 14
+# basics. Patterns: WooCommerce (?s=&post_type=product) and
+# Shopify (/search?q=) are the stores' own platform search;
+# Magento (/catalogsearch/result/?q=) likewise. `verified` means
+# the pattern returned a real search page in our 25 Dec 2026 test
+# (Zestro WooCommerce 200 with prices); others are standard
+# platform patterns marked unverified in diagnostics until a live
+# check on the user's machine confirms them — a 404/block is
+# reported plainly, never silently counted as "no listings".
+# ZahComputers is EXCLUDED: its ToS bans scrapers (registry
+# research 24 Dec 2026).
+@dataclass(frozen=True)
+class StoreSearch:
+    name: str
+    domain: str
+    search_template: str  # {q} = url-quoted seller alias
+    platform: str
+    verified: bool = False
+    note: str = ""
+
+
+_WOO = "https://{domain}/?s={{q}}&post_type=product"
+_SHOPIFY = "https://{domain}/search?q={{q}}"
+_MAGENTO = "https://{domain}/catalogsearch/result/?q={{q}}"
+
+
+def _store(name, domain, template, platform, verified=False,
+           note=""):
+    return StoreSearch(name, domain,
+                       template.format(domain=domain),
+                       platform, verified, note)
+
+
+STORE_SEARCH: tuple[StoreSearch, ...] = (
+    _store("CZONE (Computer Zone)", "www.czone.com.pk",
+           "https://{domain}/search.aspx?searchterm={{q}}",
+           "custom", False,
+           "Cloudflare 403 from datacenter test; pattern unverified"),
+    _store("Galaxy Computers", "www.galaxy.com.pk", _MAGENTO,
+           "magento", False, "weak indexing in research; unverified"),
+    _store("PakLap", "www.paklap.pk", _MAGENTO, "magento"),
+    _store("Shophive", "www.shophive.com", _MAGENTO, "magento",
+           False, "weak indexing in research; unverified"),
+    _store("TechMatched", "techmatched.pk", _WOO, "woocommerce",
+           False, "bank-transfer base price; COD +4% card +6%"),
+    _store("RB Tech & Games", "rbtechngames.com", _WOO,
+           "woocommerce"),
+    _store("Zestro Gaming", "zestrogaming.com", _WOO,
+           "woocommerce", True,
+           "search page 200 with prices in 25 Dec test"),
+    _store("Basit Computers", "basitcomputers.com", _WOO,
+           "woocommerce"),
+    _store("IT International", "www.itinternational.pk", _WOO,
+           "woocommerce"),
+    _store("AMD House", "amdhouse.pk", _WOO, "woocommerce"),
+    _store("Infinity Store", "infinitystore.pk", _WOO,
+           "woocommerce"),
+    _store("Techiezoid", "techiezoid.com", _WOO, "woocommerce"),
+    _store("ZAT Gaming Store", "zatgamingstore.com", _WOO,
+           "woocommerce"),
+    _store("ALB (Al-Burhan)", "www.alb.net.pk", _WOO,
+           "woocommerce"),
+    _store("Connect2Aryans", "www.connect2aryans.com", _WOO,
+           "woocommerce"),
+    _store("SakoonSay", "sakoonsay.com", _SHOPIFY, "shopify"),
+    _store("Tech Core", "techcore.pk", _SHOPIFY, "shopify"),
+    _store("PakByte", "www.pakbyte.pk", _SHOPIFY, "shopify"),
+    _store("Logitech Online Sale Store",
+           "logitech.onlinesalestore.pk", _SHOPIFY, "shopify"),
+)
+
+EXCLUDED_STORES: tuple[dict, ...] = (
+    {"name": "ZahComputers", "domain": "zahcomputers.pk",
+     "reason": "excluded — store ToS bans scrapers "
+               "(registry research 24 Dec 2026)"},
+)

@@ -52,7 +52,11 @@ in your local `.env` and are never shown.
   offers with links, price distribution and history chart.
 - **Ask Agent** — e.g. *"what the price of the 2600 x amd"*,
   *"xbox prices"* or *"tell me about RX 6800xt"*. Simple and
-  family questions answer instantly with a variant table + graph;
+  family questions answer instantly with a variant table + graph.
+  Rows with 1–2 saved offers show their real range (low
+  confidence / single offer) instead of a dash — a verdict needs
+  3+ offers in the same bucket — and **Check** / **Check all
+  shown variants** fetch fresh prices per row;
   complex ones use the agent tool loop, capped at ~35 seconds and
   always summarising whatever it gathered.
 - **Check Community** — Facebook Marketplace/public groups +
@@ -103,6 +107,8 @@ is hosted on free Cloudflare and shipped in `proxy_url.txt` —
 keys live only as Worker secrets, with per-IP daily caps.
 Deploy/operate guide: **[proxy/README.md](proxy/README.md)**.
 
+**Assignment demo + checklist:** [docs/DEMO.md](docs/DEMO.md) · screenshots: [docs/SCREENSHOTS.md](docs/SCREENSHOTS.md)
+
 ## Legal limits
 
 - Private Facebook/PPG groups and WhatsApp cannot be auto-read
@@ -119,7 +125,7 @@ Deploy/operate guide: **[proxy/README.md](proxy/README.md)**.
 PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-154 tests. CLI also available: `python -m price_agent catalog |
+191 tests. CLI also available: `python -m price_agent catalog |
 demo | sweep <part-id> | check-community <part-id> | ui`
 (with `PYTHONPATH=src`).
 

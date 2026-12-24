@@ -11,6 +11,8 @@ from __future__ import annotations
 import html
 import math
 
+from .pricing import clean_seller_label
+
 _BAND_COLOURS = {
     "Excellent": "#22c55e", "Good": "#84cc16", "Fair": "#ffd21f",
     "High": "#ff7a1a", "Overpriced": "#ff2a3c",
@@ -98,7 +100,7 @@ def distribution_svg(verdicts: list[dict]) -> str:
         dots = "".join(
             f'<circle class="graph-dot" cx="{x(float(o["price_pkr"])):.1f}" '
             f'cy="{y + 12}" r="5" fill="{colour}" fill-opacity="0.85">'
-            f'<title>{_esc(o.get("store", ""))} '
+            f'<title>{_esc(o.get("display_store") or clean_seller_label(o.get("store", ""), o.get("source", ""), o.get("url", "")))} '
             f'{_rs(o["price_pkr"])}</title></circle>'
             for o in v["offers"] if o.get("price_pkr"))
         median_line = ""

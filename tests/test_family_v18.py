@@ -69,9 +69,10 @@ class TestFamilyRouting(unittest.TestCase):
         route = classify_goal("xbox series x price")
         self.assertEqual(route["kind"], "price")
         self.assertEqual(route["part_id"], "console-xbox-series-x")
-        self.assertEqual(
-            classify_goal("rx 580 8gb and 6800 xt price")["route"],
-            "llm")
+        two = classify_goal("rx 580 8gb and 6800 xt price")
+        self.assertEqual(two["route"], "fast")  # v19 two-part table
+        self.assertEqual(two["candidates"],
+                         ["rx-580-8gb", "rx-6800-xt-16gb"])
         self.assertEqual(classify_goal("hello there")["route"], "llm")
 
 
@@ -121,7 +122,7 @@ class TestFamilyAnswer(unittest.TestCase):
         # Upstream error stops further community checks (quota/time).
         self.assertEqual(len(calls), 1)
         self.assertIn("no saved price yet", out["answer"])
-        self.assertIn("insufficient data", out["answer"])
+        self.assertIn("no saved price yet — press Check", out["answer"])
         self.assertTrue(any("upstream" in f for f in out["failures"]))
 
 

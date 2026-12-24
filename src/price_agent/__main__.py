@@ -25,7 +25,7 @@ import sys
 from .catalog import CATALOG, CATEGORY_ORDER, catalog_counts, get_part
 from .chart import build_series, generate_chart, load_history, seed_sample_history, trend_summary
 from .match import match_against_catalog, match_title
-from .pricing import Offer, band_for, verdict
+from .pricing import Offer, band_for, clean_seller_label, verdict
 from .store import PriceStore
 from .community import import_inbox, load_community_sources
 from .tools import AgentTools
@@ -71,9 +71,9 @@ def cmd_demo(_args: argparse.Namespace) -> int:
     result = verdict(part.id, _DEMO_OFFERS, "used")
     for offer in result.kept:
         band = band_for(offer.price_pkr, result.median_pkr) if result.median_pkr else "-"
-        print(f"  {offer.store:<16} Rs {offer.price_pkr:>8,.0f}  {band}")
+        print(f"  {clean_seller_label(offer.store, offer.source, offer.url):<16} Rs {offer.price_pkr:>8,.0f}  {band}")
     for offer in result.rejected_outliers:
-        print(f"  {offer.store:<16} Rs {offer.price_pkr:>8,.0f}  REJECTED outlier (flagged, not hidden)")
+        print(f"  {clean_seller_label(offer.store, offer.source, offer.url):<16} Rs {offer.price_pkr:>8,.0f}  REJECTED outlier (flagged, not hidden)")
     print("\nNote: the refurbished sample offer is a different condition "
           "bucket and never enters the used median.")
     print(f"\nVerdict: {result.message}")
@@ -135,11 +135,11 @@ def _print_verdicts(verdicts: list[dict]) -> None:
     for v in verdicts:
         print(f"  [{v['condition']} · {v['source']}] {v['message']}")
         for offer in v["offers"]:
-            print(f"    {offer['store']:<28} Rs {offer['price_pkr']:>9,.0f}  {offer['url']}")
+            print(f"    {offer.get('display_store') or offer['store']:<28} Rs {offer['price_pkr']:>9,.0f}  {offer['url']}")
         for offer in v["rejected_outliers"]:
-            print(f"    {offer['store']:<28} Rs {offer['price_pkr']:>9,.0f}  REJECTED outlier")
+            print(f"    {offer.get('display_store') or offer['store']:<28} Rs {offer['price_pkr']:>9,.0f}  REJECTED outlier")
         for offer in v["out_of_stock_evidence"]:
-            print(f"    {offer['store']:<28} Rs {offer['price_pkr']:>9,.0f}  out of stock (evidence, excluded)")
+            print(f"    {offer.get('display_store') or offer['store']:<28} Rs {offer['price_pkr']:>9,.0f}  out of stock (evidence, excluded)")
 
 
 def cmd_sweep(args: argparse.Namespace) -> int:
