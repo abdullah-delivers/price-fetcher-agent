@@ -252,13 +252,17 @@ class TestFastEndpoint(unittest.TestCase):
             target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
         cls.old_env = {k: os.environ.pop(k, None) for k in
-                       ("OPENROUTER_API_KEY", "EXA_API_KEY")}
+                       ("OPENROUTER_API_KEY", "EXA_API_KEY",
+                        "PRICE_PROXY_URL")}
+        # v16 ships live proxy; these tests are keyless/offline.
+        os.environ["PRICE_PROXY_URL"] = ""
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
         cls.tmp.cleanup()
+        os.environ.pop("PRICE_PROXY_URL", None)
         for key, value in cls.old_env.items():
             if value is not None:
                 os.environ[key] = value

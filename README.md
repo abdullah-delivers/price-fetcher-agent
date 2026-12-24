@@ -31,12 +31,13 @@ Full guide, troubleshooting and uninstall: **[INSTALL.md](INSTALL.md)**.
 Update by extracting a new zip into the same folder and choosing
 Replace — your keys and price history survive.
 
-**No keys needed.** The app opens in **Free mode**: store sweep,
-Starter Pack, fast price answers, paste-import, graphs and history.
-AI brain + Facebook/community search unlock either through the
-hosted proxy (when shipped) or your own free keys via
-**Unlock AI brain + Facebook search** in the page. Keys, if used,
-stay in your local `.env` and are never shown.
+**No keys needed.** The app opens in **Connected mode** via the
+hosted proxy — AI brain + Facebook/community search on, still no
+keys for you. If the proxy is down or its daily limit is reached,
+it falls back to **Free mode** (store sweep, Starter Pack, fast
+price answers, paste-import, graphs, history). Your own free keys
+are optional via **Unlock AI brain + Facebook search**; they stay
+in your local `.env` and are never shown.
 
 ## How to use
 
@@ -89,12 +90,12 @@ UI (ui.py, red/yellow, localhost)
 proxy/worker.js   optional Cloudflare proxy (keys server-side)
 ```
 
-## Hosted proxy (optional)
+## Hosted proxy (Connected mode)
 
-So end users never create API keys, the owner can host
-[`proxy/worker.js`](proxy/worker.js) once on free Cloudflare —
+So end users never create API keys, [`proxy/worker.js`](proxy/worker.js)
+is hosted on free Cloudflare and shipped in `proxy_url.txt` —
 keys live only as Worker secrets, with per-IP daily caps.
-Deploy guide: **[proxy/README.md](proxy/README.md)**.
+Deploy/operate guide: **[proxy/README.md](proxy/README.md)**.
 
 ## Legal limits
 

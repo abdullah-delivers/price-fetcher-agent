@@ -1,4 +1,3 @@
-# Hosted proxy URL (public, not a secret) — empty = Free mode.
-# After deploying proxy/worker.js (see proxy/README.md), put the
-# workers.dev URL as the only non-comment line below, e.g.:
-# https://price-fetcher-proxy.example.workers.dev
+# Hosted proxy URL (public, not a secret) — Connected mode default.
+# Keys live only as Cloudflare Worker secrets; see proxy/README.md.
+https://price-fetcher-proxy.abdullah-iyrixtech.workers.dev

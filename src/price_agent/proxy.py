@@ -54,11 +54,15 @@ def _clean_url(raw: str) -> str:
 def proxy_url(root: Path | None = None) -> str:
     """Configured proxy base URL, or "" (keyless).
 
-    Env PRICE_PROXY_URL wins; else first non-comment line of the
-    shipped proxy_url.txt in the project root (empty by default —
-    Muhammad fills one line after deploying, see proxy/README.md).
+    Env PRICE_PROXY_URL wins (explicit empty value disables the
+    shipped proxy — used by tests / opt-out); else first
+    non-comment line of the shipped proxy_url.txt in the project
+    root (live hosted proxy since v16, see proxy/README.md).
     """
     load_env()
+    import os
+    if "PRICE_PROXY_URL" in os.environ:
+        return _clean_url(os.environ.get("PRICE_PROXY_URL", ""))
     from_env = _clean_url(optional_key("PRICE_PROXY_URL"))
     if from_env:
         return from_env
@@ -176,7 +180,11 @@ def proxy_health(timeout: float = 3.0) -> bool:
     ok = False
     try:
         request = urllib.request.Request(
-            url + "/health", headers={"Accept": "application/json"})
+            url + "/health",
+            headers={"Accept": "application/json",
+                     # Cloudflare 403s the default Python-urllib UA
+                     # (error 1010) — identify the app honestly.
+                     "User-Agent": "PriceFetcherAgent/0.16"})
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             data = json.loads(resp.read(8192).decode("utf-8", "replace"))
             ok = resp.status == 200 and bool(data.get("ok"))
@@ -193,7 +201,9 @@ def _post(path: str, payload: dict, timeout: float = PROXY_TIMEOUT) -> dict:
     request = urllib.request.Request(
         url + path, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
-                 "Accept": "application/json"}, method="POST")
+                 "Accept": "application/json",
+                 "User-Agent": "PriceFetcherAgent/0.16"},
+        method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as resp:
             data = json.loads(

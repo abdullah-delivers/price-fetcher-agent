@@ -171,7 +171,9 @@ async function handleSearch(request, env) {
     return json(request, 429, { error: "search rate limited, retry later" });
   }
   if (!upstream.ok) {
-    return json(request, 502, { error: "search upstream unavailable" });
+    // Status only (401 = secret wrong/swapped) — never body/keys.
+    return json(request, 502, { error: "search upstream unavailable",
+      upstream_status: upstream.status });
   }
   const data = await upstream.json().catch(() => null);
   const results = ((data && data.results) || []).slice(0, 10).map((item) => ({
@@ -230,7 +232,8 @@ async function handleChat(request, env) {
     return json(request, 429, { error: "chat rate limited, retry later" });
   }
   if (!upstream.ok) {
-    return json(request, 502, { error: "chat upstream unavailable" });
+    return json(request, 502, { error: "chat upstream unavailable",
+      upstream_status: upstream.status });
   }
   const data = await upstream.json().catch(() => null);
   if (!data || !Array.isArray(data.choices)) {

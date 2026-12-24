@@ -27,6 +27,9 @@ KEY_ENV = ("OPENROUTER_API_KEY", "EXA_API_KEY", "PRICE_PROXY_URL")
 
 def clean_env(**extra):
     env = {k: v for k, v in os.environ.items() if k not in KEY_ENV}
+    # v16 ships a live proxy_url.txt; explicit empty env disables it
+    # so keyless tests stay offline/deterministic.
+    env["PRICE_PROXY_URL"] = ""
     env.update(extra)
     return mock.patch.dict(os.environ, env, clear=True)
 
@@ -305,7 +308,10 @@ class TestWorkerArtifacts(unittest.TestCase):
         shipped = (ROOT / "proxy_url.txt").read_text()
         lines = [ln.strip() for ln in shipped.splitlines()
                  if ln.strip() and not ln.strip().startswith("#")]
-        self.assertEqual(lines, [])  # empty default until deployed
+        # v16: live hosted proxy shipped — Connected by default.
+        self.assertEqual(
+            lines,
+            ["https://price-fetcher-proxy.abdullah-iyrixtech.workers.dev"])
 
     @unittest.skipUnless(shutil.which("node"), "node not available")
     def test_worker_syntax_and_rate_logic(self):
